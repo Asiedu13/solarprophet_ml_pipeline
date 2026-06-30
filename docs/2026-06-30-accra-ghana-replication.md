@@ -52,8 +52,13 @@ lat/lon, or whether per-region models are needed.
 
 - **Stage 1 (clearsky):** weather → `Clearsky DHI/DNI/GHI`.
 - **Stage 2 (cloudy/actual):** weather + predicted clearsky + `Cloud Type` → `DHI/DNI/GHI`.
-- **Models:** Random Forest (`MultiOutputRegressor(RandomForestRegressor(100))`); CNN/LSTM are
-  optional and were **skipped this run** (TensorFlow not installed — see §8).
+- **Features:** temporal + meteorological inputs **plus `Solar Zenith Angle`** — the sun's
+  geometry, which physically governs the components (`GHI ≈ DHI + DNI·cos(zenith)`). It is a
+  Stage-1 feature and therefore flows into Stage 2 as well. (Added after the first run; effect
+  is small but it is a physically principled, confound-removing input — see §5.5.)
+- **Models:** Random Forest (`MultiOutputRegressor(RandomForestRegressor(100))`) — selected.
+  CNN and LSTM were **also trained** (TensorFlow 2.21.0) but RF stayed best across the board,
+  matching Ibadan.
 - **Scaling:** `StandardScaler` (features), `MinMaxScaler` (targets).
 - **Scenarios:** annual, wet (May–Oct), dry (Nov–Apr) — Ibadan's split kept for faithfulness.
 - **Metrics:** MSE, RMSE, MAE, nRMSE, MASE, R².
@@ -67,32 +72,32 @@ lat/lon, or whether per-region models are needed.
 **Clearsky stage**
 | Scenario | Target | nRMSE | R² |
 |---|---|---|---|
-| Annual | Clearsky GHI | 0.038 | 0.995 |
-| Annual | Clearsky DNI | 0.148 | 0.919 |
-| Annual | Clearsky DHI | 0.177 | 0.903 |
-| Dry | Clearsky GHI | 0.050 | 0.993 |
-| Wet | Clearsky GHI | 0.028 | 0.997 |
+| Annual | Clearsky GHI | 0.036 | 0.996 |
+| Annual | Clearsky DNI | 0.158 | 0.907 |
+| Annual | Clearsky DHI | 0.181 | 0.898 |
+| Dry | Clearsky GHI | 0.049 | 0.994 |
+| Wet | Clearsky GHI | 0.026 | 0.998 |
 
 **Cloudy / actual stage**
 | Scenario | GHI nRMSE | DNI nRMSE | DHI nRMSE | GHI R² |
 |---|---|---|---|---|
-| **Annual** | 0.141 | 0.268 | 0.172 | 0.949 |
-| **Wet** | 0.208 | 0.398 | 0.219 | 0.902 |
-| **Dry** | 0.113 | 0.217 | 0.152 | 0.970 |
+| **Annual** | 0.142 | 0.269 | 0.173 | 0.948 |
+| **Wet** | 0.207 | 0.399 | 0.222 | 0.903 |
+| **Dry** | 0.118 | 0.215 | 0.156 | 0.967 |
 
 Pattern matches Ibadan: dry season easiest, wet season hardest, DNI the hardest component.
 
 ### 5.2 Validation on the 2019 hold-out (annual RF, two-stage, truly unseen)
 | Target | RMSE (W/m²) | MAE | nRMSE | R² |
 |---|---|---|---|---|
-| GHI | 82.5 | 48.8 | **0.193** | 0.916 |
-| DHI | 67.0 | 45.5 | 0.286 | 0.803 |
-| DNI | 113.3 | 79.9 | 0.419 | 0.792 |
+| GHI | 83.4 | 49.0 | **0.195** | 0.914 |
+| DHI | 65.5 | 44.4 | 0.279 | 0.812 |
+| DNI | 112.5 | 80.1 | 0.416 | 0.795 |
 
-Accra's validation GHI nRMSE (0.193) is essentially identical to Ibadan's reported annual GHI
+Accra's validation GHI nRMSE (0.195) is essentially identical to Ibadan's reported annual GHI
 nRMSE (0.19) — the replication holds up on unseen data.
 
-> **Why these numbers are higher than the §5.1 test set** (e.g. DNI 0.419 here vs 0.268 in
+> **Why these numbers are higher than the §5.1 test set** (e.g. DNI 0.416 here vs 0.269 in
 > §5.1): two reasons. (1) **Different data** — §5.1 is a random split *within* the 2017–2018
 > training years; this is the **unseen 2019** year. (2) **Error propagation** — §5.1 scores the
 > cloudy model using the *actual* clearsky values as inputs, whereas this is the true **two-stage**
@@ -104,12 +109,20 @@ On the 2019 hold-out, the single **annual** model beat the wet/dry seasonal appr
 
 | Approach | GHI nRMSE | DNI nRMSE | DHI nRMSE |
 |---|---|---|---|
-| **Annual** | **0.193** | **0.419** | **0.286** |
-| Seasonal | 0.199 | 0.427 | 0.295 |
+| **Annual** | **0.195** | **0.416** | **0.279** |
+| Seasonal | 0.199 | 0.426 | 0.290 |
 
 **Recommendation: use the annual model for Accra.** With only 2 training years, the data lost to
 per-season slicing outweighs the benefit of specialization. (Both are saved; this is a defensible,
 data-backed choice for the dissertation.)
+
+### 5.5 Effect of adding `Solar Zenith Angle`
+Zenith was added as a feature after the first run, since it physically governs the radiation
+split (`GHI ≈ DHI + DNI·cos(zenith)`). On the 2019 hold-out the effect is **small and mixed**:
+DHI nRMSE improved 0.286 → 0.279 and DNI 0.419 → 0.416, while GHI nudged 0.193 → 0.195. The
+test-set (§5.1) numbers are likewise essentially unchanged. It is kept regardless — a
+principled, low-cost input that removes a geometric confound, which is the defensible choice for
+the dissertation even when the measured gain is marginal.
 
 ### 5.4 PV energy (PVLIB, 2019 predicted irradiance)
 Single **Trina TSM-500DE18M-II** (500 W) panel + **Fronius Primo GEN24 3.8** inverter, tilt = latitude,
@@ -117,10 +130,10 @@ azimuth 180°, albedo 0.155, Haydavies transposition, Faiman cell temperature:
 
 | Metric | Value |
 |---|---|
-| Total AC energy | **705.8 kWh/year** |
-| Specific yield | **1,411 kWh per kW installed** |
+| Total AC energy | **704.0 kWh/year** |
+| Specific yield | **1,408 kWh per kW installed** |
 | Mean daily | 1.93 kWh/day |
-| Best day | 2.75 kWh (16 Sep 2019) |
+| Best day | 2.76 kWh (16 Sep 2019) |
 
 ~1,400 kWh/kWp is a realistic specific yield for coastal West Africa.
 
@@ -131,15 +144,17 @@ blueprint in `README_TECHNICAL.md` §10 applies directly; point it at `models/ac
 
 ## 7. Artifacts produced
 - `datasets/accra/{2017,2018,2019}.csv`, `merged_data.csv`, `training_data.csv`, `validation_data.csv`
-- `models/accra/` — 6 RF model sets + their scalers (18 `.pkl` files), named
-  `{clr|cld}_{annual|wet|dry}_rf.pkl` (+ `feature_scaler_*`, `target_scaler_*`)
+- `models/accra/` — for each of the 6 stage×scenario combos (`{clr|cld}_{annual|wet|dry}`),
+  an RF (`_rf.pkl`), a CNN (`_cnn.keras`) and an LSTM (`_lstm.keras`), each with its own
+  `feature_scaler_*`/`target_scaler_*.pkl`. RF is the served model; all features now include
+  `Solar Zenith Angle`.
 - `notebooks/Solar Radiation Prediction - Accra.ipynb` — executed, with plots
 - `datasets/fetch_nsrdb_ghana.py`, `requirements.txt`, `ACCRA_RUNBOOK.md`
 
 ## 8. Caveats & follow-ups
-- **CNN/LSTM not trained** — TensorFlow didn't install (network DNS issue, not a Python 3.13
-  incompatibility). To add: `pip install tensorflow`, then re-run the notebook; they train and
-  save automatically. RF was the selected best model in Ibadan regardless.
+- **CNN/LSTM trained** (TensorFlow 2.21.0) and saved alongside RF, but RF remained the best
+  model across every stage/scenario/component — consistent with Ibadan, so RF is the one quoted
+  and served. (No GPU on native Windows for TF ≥ 2.11; CPU training is fine at this data size.)
 - **3-year data limit** is inherent to NSRDB's Ghana coverage; for a longer record, a non-NSRDB
   source (CAMS / PVGIS / ERA5) would be required.
 - **Accra is bimodal** (two rainy seasons) unlike Ibadan; the kept May–Oct/Nov–Apr split is a

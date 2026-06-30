@@ -119,8 +119,11 @@ stages** rather than in one shot.
 ```
 
 ### Stage 1 — Clearsky forecasting
-- **Inputs (features):** `Month, Day, Hour, Precipitable Water, Dew Point,
-  Relative Humidity, Pressure, Temperature, Wind Direction, Wind Speed`.
+- **Inputs (features):** `Month, Day, Hour, Solar Zenith Angle, Precipitable Water,
+  Dew Point, Relative Humidity, Pressure, Temperature, Wind Direction, Wind Speed`.
+  > `Solar Zenith Angle` (the sun's geometry, which governs `GHI ≈ DHI + DNI·cos(zenith)`)
+  > is part of the feature set used by the current **Ghana/Accra** models. The original Ibadan
+  > models predate it; retrain Ibadan if you want the same input set there.
 - **Outputs (targets):** `Clearsky DHI, Clearsky DNI, Clearsky GHI`.
 - Learns the "ideal, cloudless" radiation implied by the time of year and
   atmospheric state.
@@ -324,8 +327,10 @@ import pandas as pd
 # choose the scenario set: "annual" | "wet" | "dry"
 SCENARIO = "annual"
 
-CLR_FEATURES = ['Month', 'Day', 'Hour', 'Precipitable Water', 'Dew Point',
-                'Relative Humidity', 'Pressure', 'Temperature',
+# NOTE: this list must match the features the loaded models were trained on. The current
+# Ghana/Accra models include 'Solar Zenith Angle'; drop it if you point at older Ibadan models.
+CLR_FEATURES = ['Month', 'Day', 'Hour', 'Solar Zenith Angle', 'Precipitable Water',
+                'Dew Point', 'Relative Humidity', 'Pressure', 'Temperature',
                 'Wind Direction', 'Wind Speed']
 CLD_FEATURES = CLR_FEATURES + ['Clearsky DHI', 'Clearsky DNI',
                                'Clearsky GHI', 'Cloud Type']
@@ -354,6 +359,20 @@ def forecast(df: pd.DataFrame) -> pd.DataFrame:
     df[['DHI', 'DNI', 'GHI']] = act
     return df
 ```
+
+> **Supplying `Solar Zenith Angle`.** Clients won't generally know it, but it is fully
+> determined by site + timestamp, so compute it server-side instead of requiring it in the
+> request:
+> ```python
+> import pvlib, pandas as pd
+> def add_zenith(df, lat, lon):
+>     idx = pd.to_datetime(df[['Year','Month','Day','Hour','Minute']])
+>     sp = pvlib.solarposition.get_solarposition(idx, lat, lon)
+>     df['Solar Zenith Angle'] = sp['zenith'].values
+>     return df
+> ```
+> Call `add_zenith(df, lat, lon)` before `forecast(df)`. (If you serve the older Ibadan models
+> that were trained without zenith, drop it from `CLR_FEATURES` and skip this step.)
 
 ### 10.4 The API (`app.py`)
 
