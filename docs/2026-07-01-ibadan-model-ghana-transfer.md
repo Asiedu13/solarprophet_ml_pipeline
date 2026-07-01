@@ -84,7 +84,7 @@ and direct beam — which are driven by cloud/aerosol behaviour common to the We
 physically similar enough that a data-rich neighbour generalizes better than a data-starved
 local fit.
 
-## 5. The GHI gap is mostly a correctable bias
+## 5. Bias correction: removes the offset, but only ~¼ of the GHI gap
 
 Mean prediction bias on Accra 2019 (`mean(pred − actual)`, W/m²):
 
@@ -95,10 +95,28 @@ Mean prediction bias on Accra 2019 (`mean(pred − actual)`, W/m²):
 | **GHI** | 428.2 | **−24.0** | +11.1 |
 
 The transfer model **systematically under-predicts** Accra (GHI −24 W/m², ≈ **5.6 % low**),
-because coastal Accra is *sunnier* than more-inland Ibadan, so a model trained on Ibadan
-undershoots Accra's higher irradiance. Crucially this is a **bias, not noise** — a simple
-site-level linear correction / rescaling on GHI would recover much of the 0.226 → 0.195 gap
-without any retraining.
+because coastal Accra is *sunnier* than more-inland Ibadan. To test whether that offset *explains*
+the GHI gap, a **local bias correction was fit on Accra 2017–2018** (the two years you actually
+have) and applied to the unseen **2019** hold-out — no leakage. Two variants: a least-squares
+scale factor (`GHI × 1.053`) and a linear `a·pred + b` fit.
+
+| GHI on Accra 2019 | RMSE | MAE | nRMSE | R² | bias |
+|---|---|---|---|---|---|
+| transfer (raw) | 96.8 | 72.3 | 0.226 | 0.885 | **−24.0** |
+| transfer + scale | 94.0 | 70.0 | 0.219 | 0.891 | −2.7 |
+| transfer + linear | 93.9 | 70.0 | 0.219 | 0.891 | +6.5 |
+| native (target) | 83.4 | 49.0 | **0.195** | 0.914 | +11.1 |
+
+**The correction all but eliminates the bias (−24 → −3 W/m²) but recovers only ~¼ of the nRMSE
+gap (0.226 → 0.219 vs native 0.195).** So the transfer model's GHI weakness is **mostly
+dispersion, not offset** — its hour-to-hour GHI is genuinely noisier at Accra (MAE stays ≈ 70 vs
+native's 49), which only local training captures. (The same correction barely moves DHI/DNI,
+which were already on par or better than native.)
+
+**Why do it anyway:** an unbiased GHI is worth having even without an accuracy win, because PV
+energy scales ~linearly with GHI — the raw −5.6 % bias would drag a PVLIB yield estimate down by
+roughly the same amount. **Bias-correct before energy modelling; don't expect it to close the
+accuracy gap.**
 
 ## 6. Interpretation & recommendation
 
@@ -109,10 +127,13 @@ without any retraining.
   has only 2–3 years of NSRDB history (all of Ghana), a model borrowed from a **data-rich,
   climatically-analogous site** (Ibadan) is a strong baseline — competitive on GHI after bias
   correction, and *better* on DHI/DNI out of the box.
-- **Best of both:** use the Ibadan (data-rich) model for DHI/DNI, apply a small local GHI bias
-  correction, or fine-tune/blend with the local Accra data. This is a defensible,
-  dissertation-worthy result: *transfer learning from a neighbouring site beats a naïve local
-  model when local data is scarce.*
+- **Best of both:** use the Ibadan (data-rich) model for **DHI/DNI** (better out of the box), and
+  for **GHI** apply the local bias correction so energy estimates are unbiased — while recognizing
+  the native model is still more accurate on GHI *dispersion*, so where GHI precision matters most
+  (e.g. GHI-driven yield), fine-tune or blend the borrowed model with the local Accra years. The
+  clean dissertation result: *transfer from a climatically-similar neighbour beats a naïve local
+  model on DHI/DNI when local data is scarce, and yields unbiased GHI after a trivial local
+  calibration — though local training remains best for GHI accuracy.*
 
 ## 7. Caveats
 
@@ -139,8 +160,12 @@ without any retraining.
      "notebooks/Solar Radiation Prediction.ipynb"
    ```
 2. Ensure the Accra models exist in `models/accra/` (run the Accra notebook — see the Accra doc).
-3. Run the transfer test (three-config metrics + bias table): the script loads
-   `models/clr_annual_rf` + `cld_annual_rf` and applies them to both hold-out years. Feature
-   contracts: Ibadan = `[Month, Day, Hour, Precipitable Water, Dew Point, Relative Humidity,
-   Pressure, Temperature, Wind Direction, Wind Speed]` (+ clearsky triple + `Cloud Type` for
-   stage 2); Accra adds `Solar Zenith Angle`.
+3. Run the transfer test + bias-correction experiment:
+   ```powershell
+   python scripts/ghana_transfer_test.py
+   ```
+   It loads `models/clr_annual_rf` + `cld_annual_rf` (and `models/accra/…`), prints the
+   three-config benchmark, then fits the local GHI/DHI/DNI bias correction on Accra 2017–2018 and
+   evaluates it on 2019. Feature contracts: Ibadan = `[Month, Day, Hour, Precipitable Water,
+   Dew Point, Relative Humidity, Pressure, Temperature, Wind Direction, Wind Speed]` (+ clearsky
+   triple + `Cloud Type` for stage 2); Accra adds `Solar Zenith Angle`.
