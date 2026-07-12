@@ -59,9 +59,16 @@ This research was conducted as part of my MSc Energy Economics dissertation at t
 /solar-energy-forecasting
 │── datasets/            # Raw and processed datasets
 │── notebooks/           # Jupyter notebooks for analysis and modeling
+│── models/              # Trained models + scalers (gitignored — see docs/MODELS.md)
+│── docs/                # Additional documentation
 │── LICENSE            
 │── README.md           
 ```
+
+The trained model artifacts in `models/` follow a structured naming convention
+(`{stage}_{scenario}_{model}`) and each ships with its feature/target scalers. See
+[docs/MODELS.md](./docs/MODELS.md) for a full explanation of the files and how to load a
+model to make a prediction.
 
 ## How to Use
 1. Clone this repository:
