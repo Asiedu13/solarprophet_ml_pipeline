@@ -60,6 +60,13 @@ error**. Retraining as a pooled national model (Strategy 2/3) drops GHI to **16�
 Accra-native ceiling. In relative terms **DNI is the weakest component under every strategy** (beam
 radiation is intrinsically the most cloud/aerosol-sensitive).
 
+![Strategy comparison — nRMSE per component with 95% CI error bars](figures/fig1_strategy_nrmse.png)
+
+*Figure 1. Forecast error (nRMSE, lower is better) by strategy for each component. Bars are the mean
+across the 16 Ghana cities; error bars are the 95% confidence interval of that spread. The dashed
+line is the Accra-native single-city ceiling. Retraining (S2/S3) roughly halves the Ibadan-reuse
+error and lands near the ceiling.*
+
 ## Algorithm comparison (Strategy 2, annual)
 
 | Algorithm | GHI RMSE / nRMSE | DNI RMSE / nRMSE | DHI RMSE / nRMSE |
@@ -71,6 +78,12 @@ radiation is intrinsically the most cloud/aerosol-sensitive).
 The three are within a few percent; **LSTM edges it** on the temporal hold-out, but **RF is the
 practical pick** — fastest to train, most robust on unseen cities (Strategy 3), no GPU, trivial to
 serve. All grid variants are saved regardless.
+
+![Algorithm comparison — RF vs CNN vs LSTM nRMSE with 95% CI error bars](figures/fig4_algorithm_nrmse.png)
+
+*Figure 2. RF vs CNN vs LSTM on the temporal hold-out (annual). The 95% CIs overlap for every
+component — the algorithms are statistically indistinguishable here, which is why RF is chosen on
+practical grounds.*
 
 ## Seasonal breakdown (nRMSE)
 
@@ -86,6 +99,12 @@ irradiance). But dry season is the **hardest for the diffuse split**: Strategy 2
 nRMSE 0.42 (R² collapses to ~0.54), because a low mean DHI makes the normalized error large and
 aerosol-driven diffuse scatter (Harmattan dust) is hard to predict from the available features. This
 is the one regime to flag for any downstream use that depends on DHI/DNI split accuracy.
+
+![Seasonal nRMSE by component with 95% CI error bars](figures/fig3_seasonal_nrmse.png)
+
+*Figure 3. Seasonal error (RF) for both pooled protocols. GHI is easiest in the dry season
+(nRMSE ~0.11); the tall, wide DHI bar in the dry-season S2 panel is the one regime to treat with
+caution — a low mean and Harmattan dust make the diffuse split both large and uncertain.*
 
 ## Spatial generalization — the north–south fix (Strategy 3, per city)
 
@@ -117,6 +136,13 @@ gone. Northern DHI R² recovers roughly **0.47 → 0.81** (see the full-R² vers
 study). DNI nRMSE stays highest in the far north (Dambai, Bolgatanga ~0.36–0.41), consistent with
 it being the hardest component everywhere.
 
+![DHI nRMSE vs latitude — Ibadan reuse vs pooled, with regression confidence bands](figures/fig2_latitude_northsouth.png)
+
+*Figure 4. DHI error against latitude. Reusing Ibadan (S1) degrades sharply toward the Sahel north
+(slope +0.025 nRMSE per degree), while the pooled model (S3) — evaluated only on cities held out of
+training — stays flat and low (slope +0.008). Shaded bands are 95% regression confidence intervals.
+The latitude/elevation features are what remove the north–south trend.*
+
 ## Interpretation
 
 - **Retraining pays for itself.** The pooled model cuts GHI error **~40%** and DNI **~31%** vs
@@ -136,15 +162,97 @@ solar, precise beam-tilt optimization) for extra validation, especially in the d
 north. **Strategy 1 (reuse Ibadan) is acceptable only as a stop-gap** for southern, GHI-only needs
 where a 27% error is tolerable.
 
-## Reproducibility
+## Reproducing / rerunning the training
 
-- **Engine:** `python notebooks/ghana_pooled_pipeline.py` — pools all 16 cities into
-  `datasets/ghana_pooled/`, trains the 54-artifact grid into `models/ghana/` (gitignored like the
-  other model sets), and runs both protocols. `GHANA_QUICK=1` gives a fast annual-only smoke run.
-- **Result data:** `ghana_temporal_holdout.csv` (Strategy 2, 432 rows), `ghana_loco.csv`
-  (Strategy 3, 144 rows), `ibadan_on_ghana_results.csv` (Strategy 1 + Ibadan baseline).
-- **Caveat:** Strategy 3 RF folds were trained on an 80,000-row per-fold subsample for tractability
-  (still spanning all 15 training cities) — a small, conservative bias that does not change the
-  conclusion.
-- **Companion:** cross-region diagnosis of *why* Strategy 1 fails is in
-  `docs/2026-07-12-ibadan-model-ghana-generalization.md`.
+The whole pipeline — pooling the cities, training the 54-artifact grid, and running both evaluation
+protocols — is driven by one committed script: `notebooks/ghana_pooled_pipeline.py`.
+
+**1. Install dependencies** (from the repo root):
+
+```bash
+pip install -r requirements.txt
+```
+
+TensorFlow is optional. Without it the script prints `TensorFlow unavailable -> RF only` and trains
+just the Random Forest grid (the selected model); the CNN/LSTM variants are skipped. The RF-only path
+reproduces the headline Strategy 1/2/3 numbers.
+
+**2. Configure the two machine-specific paths** at the top of `notebooks/ghana_pooled_pipeline.py`
+(they are currently hardcoded to the original author's machine):
+
+```python
+ROOT    = r"/absolute/path/to/solar_energy_forecast_nigeria"   # line 33 — repo root
+SCRATCH = r"/any/writable/dir"                                  # line 35 — receives the eval CSVs
+```
+
+`ROOT` must point at the repo (the script `os.chdir(ROOT)` and reads `datasets/<city>/YYYY.csv`).
+`SCRATCH` is where `ghana_temporal_holdout.csv` and `ghana_loco.csv` are written.
+
+**3. Run the full training + evaluation:**
+
+```bash
+python notebooks/ghana_pooled_pipeline.py
+```
+
+Fast smoke run (annual only, 3 epochs, 2 LOCO folds — validates every code path in a couple of
+minutes):
+
+```powershell
+# PowerShell
+$env:GHANA_QUICK = "1"; python notebooks/ghana_pooled_pipeline.py
+```
+
+```bash
+# bash
+GHANA_QUICK=1 python notebooks/ghana_pooled_pipeline.py
+```
+
+The full run is heavy (deep-learning grid trains twice over the pooled data plus 16 LOCO folds) —
+launch it in the background and let it write its progress log rather than blocking a shell.
+
+**4. What it produces:**
+
+- `models/ghana/` — **54 artifacts** (2 stages × 3 seasons × RF/CNN/LSTM = 18 models × {model +
+  feature_scaler + target_scaler}). Gitignored, like the other model sets.
+- `datasets/ghana_pooled/{merged,training,validation}_data.csv` — the pooled dataset and its
+  per-city chronological 80/20 split.
+- `<SCRATCH>/ghana_temporal_holdout.csv` (Strategy 2) and `<SCRATCH>/ghana_loco.csv` (Strategy 3).
+- Strategy 1's numbers come from a separate transfer eval (`ibadan_on_ghana_results.csv`), not this
+  engine.
+
+At the end the script prints the annual per-strategy summary (RMSE / nRMSE / R² per component) and
+the saved-artifact count, so you can eyeball it against the tables above.
+
+**5. Verify the models loaded correctly:**
+
+```python
+import glob, joblib
+from tensorflow.keras.models import load_model   # only if TF installed
+n = len(glob.glob("models/ghana/*.pkl")) + len(glob.glob("models/ghana/*.keras"))
+print("artifacts:", n)                                    # expect 54
+rf = joblib.load("models/ghana/cld_annual_rf.pkl")
+print("RF n_features_in:", rf.estimators_[0].n_features_in_)   # expect 18 (geo features included)
+```
+
+**Caveat on Strategy 3 numbers.** The committed engine trains each leave-one-city-out RF fold on the
+**full** 15-city data (`n_estimators=100`). The LOCO figures reported in this doc were produced by a
+lighter run using an **80,000-row per-fold subsample** with `n_estimators=80` for tractability (still
+spanning all 15 training cities). Rerunning the committed engine reproduces Strategy 1 and 2 as
+reported and yields LOCO numbers that are close — and, on full data, likely marginally better — but
+not bit-identical. It is a small, conservative difference that does not change any conclusion.
+
+**Regenerating the figures.** The four charts above are produced by `notebooks/ghana_figures.py`,
+which reads the committed metric CSVs in `results/ghana/` (copies of the eval outputs) and writes
+PNGs to `docs/figures/`. It does no retraining — pure post-processing:
+
+```bash
+python notebooks/ghana_figures.py
+```
+
+Error bands throughout are the **95% confidence interval of each metric across the 16 Ghana cities**
+(t-based, `mean ± t.ppf(0.975, n-1) · std/√n`); the latitude figure instead shades the 95% confidence
+band of a linear fit. Single-city references (Accra-native, Ibadan in-domain) have no across-city
+spread and are drawn as dashed lines without a band.
+
+**Companion doc:** the cross-region diagnosis of *why* Strategy 1 (reuse) fails is in
+`docs/2026-07-12-ibadan-model-ghana-generalization.md`.
