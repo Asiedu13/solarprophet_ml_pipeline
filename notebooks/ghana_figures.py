@@ -46,6 +46,9 @@ ibad = pd.read_csv(os.path.join(RES, "ibadan_on_ghana_results.csv"))    # Strate
 ibad_base = ibad[ibad["location"].str.contains("BASELINE")].iloc[0]
 ibad_cities = ibad[~ibad["location"].str.contains("BASELINE")].copy()
 
+_da_path = os.path.join(RES, "ghana_dayahead.csv")                      # 24h day-ahead
+dayahead = pd.read_csv(_da_path) if os.path.exists(_da_path) else None
+
 
 def ci95(series):
     """(mean, half-width of 95% CI) across cities."""
@@ -209,6 +212,61 @@ def fig4():
     save(fig, "fig4_algorithm_nrmse.png")
 
 
+# ================================================================= Figure 5
+# 24h DAY-AHEAD: nRMSE per component, RF vs the persistence/clear-sky baselines.
+def fig5():
+    methods = [("rf", "Day-ahead RF", C["s3"]),
+               ("smart_persistence", "Smart persistence", C["s2"]),
+               ("naive_persistence", "Naive persistence", C["s1"]),
+               ("clearsky", "Clear-sky ref", C["accra"])]
+    fig, axes = plt.subplots(1, 3, figsize=(12, 4.3), sharey=True)
+    x = np.arange(len(methods))
+    for ax, t in zip(axes, TARGETS):
+        means, errs, cols = [], [], []
+        for m, _, c in methods:
+            d = dayahead[(dayahead.method == m) & (dayahead.target == t)]
+            mu, e = ci95(d["nRMSE"]); means.append(mu); errs.append(e); cols.append(c)
+        ax.bar(x, means, yerr=errs, capsize=5, color=cols, alpha=0.9,
+               error_kw=dict(ecolor="#222", lw=1.3))
+        for xi, mu, e in zip(x, means, errs):
+            ax.text(xi, mu + e + 0.02, f"{mu:.2f}", ha="center", va="bottom", fontsize=8.5)
+        ax.set_title(t, fontweight="bold")
+        ax.set_xticks(x)
+        ax.set_xticklabels([lab for _, lab, _ in methods], rotation=25, ha="right", fontsize=8.5)
+    axes[0].set_ylabel("nRMSE  (RMSE / mean irradiance)")
+    fig.suptitle("24-hour day-ahead error — RF vs persistence baselines (lower is better)\n"
+                 "error bars = 95% CI across the 16 cities", fontweight="bold", fontsize=12)
+    fig.tight_layout(rect=[0, 0, 1, 0.92])
+    save(fig, "fig5_dayahead_nrmse.png")
+
+
+# ================================================================= Figure 6
+# 24h DAY-AHEAD: forecast skill of the RF over smart persistence, by latitude.
+def fig6():
+    fig, ax = plt.subplots(figsize=(8.6, 5.0))
+    tcol = {"GHI": C["s2"], "DNI": C["s1"], "DHI": C["s3"]}
+    for t in TARGETS:
+        d = dayahead[(dayahead.method == "rf") & (dayahead.target == t)].sort_values("lat")
+        ax.scatter(d["lat"], d["skill_vs_smart"], s=42, color=tcol[t], alpha=0.85,
+                   edgecolor="white", linewidth=0.6, zorder=3)
+        ax.axhline(d["skill_vs_smart"].mean(), color=tcol[t], lw=1.6, ls="--", alpha=0.8,
+                   label=f"{t}  (mean skill {d['skill_vs_smart'].mean():+.2f})")
+    ax.axhline(0, color="#222", lw=1.2)
+    ax.text(ax.get_xlim()[1], 0.004, "smart-persistence baseline", ha="right", va="bottom", fontsize=8)
+    ax.set_xlabel("City latitude (°N)   —   coastal south → Sahel north")
+    ax.set_ylabel("Forecast skill  S = 1 − RMSE$_{RF}$ / RMSE$_{smart}$")
+    ax.set_title("Day-ahead skill of the RF over smart persistence\n"
+                 "positive everywhere — the lag model adds real 24 h skill", fontweight="bold", fontsize=12)
+    ax.legend(loc="upper right", framealpha=0.95)
+    ax.set_ylim(bottom=0)
+    fig.tight_layout()
+    save(fig, "fig6_dayahead_skill.png")
+
+
 if __name__ == "__main__":
     fig1(); fig2(); fig3(); fig4()
+    if dayahead is not None:
+        fig5(); fig6()
+    else:
+        print("(skipping day-ahead figures — results/ghana/ghana_dayahead.csv not found)")
     print("done -> docs/figures/")

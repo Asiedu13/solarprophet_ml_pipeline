@@ -4,10 +4,15 @@
 
 ## Question
 
-We need day-ahead-quality solar irradiance forecasts (GHI, DNI, DHI) for Ghana. Three strategies
+We need accurate solar irradiance estimates (GHI, DNI, DHI) for Ghana. Three strategies
 were on the table, differing in how much retraining they require. This document assesses all three
 side by side — with **RMSE, nRMSE, and R²** for each irradiance component — and recommends which to
 ship.
+
+> **Scope note.** The models here are *weather-conditioned estimators*: they map the meteorology **at**
+> an hour to the irradiance **at** that hour (their effective lead time equals that of whatever weather
+> inputs you supply). For a genuine time-ahead *forecast* that uses only past observations, see the
+> companion [24-hour day-ahead study](./2026-07-12-ghana-day-ahead-forecast.md).
 
 The three strategies:
 
