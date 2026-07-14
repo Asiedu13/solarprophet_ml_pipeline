@@ -101,14 +101,116 @@ trend — the lag model genuinely improves on persistence right across Ghana.*
   comes from weather autocorrelation, which fades within a day or two. The same-shaped curve should
   decay toward zero skill as the horizon grows — quantifying exactly where is the natural next step.
 
+## Can the weak DNI be improved? (an experiment)
+
+DNI is the poorest component (nRMSE 0.72, R² 0.43), so we tested whether a better target or learner
+could recover it **using no new data** — same features, same temporal hold-out
+(`notebooks/ghana_dni_experiment.py`):
+
+- **rf_csi** — RF predicting the clear-sky index `k = DNI/ClearskyDNI` instead of raw DNI, then
+  reconstructing `DNI = k̂·ClearskyDNI(τ)`.
+- **hgb_csi** — HistGradientBoosting on that same index (better at DNI's sharp, skewed cloud response).
+- **decomp** — forecast the (easier) GHI, then derive DNI with the Erbs GHI→DNI separation model.
+
+Results (mean over the 16 cities, DNI only):
+
+| Approach | RMSE | nRMSE | R² |
+|---|---|---|---|
+| current (RF, raw DNI) | 211.5 | 0.721 | 0.434 |
+| rf_csi (RF, clear-sky index) | 211.9 | 0.723 | 0.432 |
+| **hgb_csi (GBM, clear-sky index)** | **209.2** | **0.713** | **0.446** |
+| decomp (GHI→DNI, Erbs) | 232.1 | 0.789 | 0.324 |
+| smart persistence (ref) | 283.6 | 0.966 | −0.02 |
+
+**Finding: the recoverable gain is small.** The clear-sky-index target does **not** help the RF (it
+already has Clearsky DNI as a feature, so it can rescale internally); gradient boosting on the index is
+the best, but only by **~1% RMSE / +0.01 R²** (and it wins in 13 of 16 cities). Deriving DNI from the
+GHI forecast is clearly **worse** — a generic decomposition discards information the direct model keeps.
+
+**Interpretation: DNI's weakness is a ceiling, not a modelling deficiency.** The direct-beam signal is
+dominated by *tomorrow's* clouds and Harmattan dust, which lagged observations simply cannot see —
+smart persistence for DNI has R² ≈ 0. No target/learner change fixes that. The levers that actually
+would are **new information**, not a new regressor: (1) **NWP cloud forecasts** — the perfect-weather
+ceiling (same-time model) is DNI nRMSE **0.40**, roughly the best a 24 h model could reach; and
+(2) **aerosol/AOD features** for the dusty north (absent from the current NSRDB export). Both require
+additional data and are out of scope here.
+
+## Follow-up: does NWP forecast weather actually fix DNI? (proof-of-concept)
+
+The section above argued DNI is *information-limited* and predicted that **NWP forecast weather** —
+not a better model — is the fix. We tested that directly with a small proof-of-concept.
+
+**Why this is a separate, recent dataset.** Archived NWP forecasts only reach back to ~mid-2024, while
+the NSRDB data above is 2017–2019 — no overlap. So NWP can't be bolted onto the existing model; it needs
+a fresh recent-window build. Scope: **3 cities** (Accra 5.6°N, Tamale 9.4°N, Bolgatanga 10.8°N — south /
+mid / far-north), **calendar 2025**, hourly, all from **Open-Meteo** (free, no key):
+
+- **Ground-truth actuals** — Open-Meteo **Satellite Radiation API** (EUMETSAT-derived GHI/DNI/DHI).
+- **+24 h forecast features** — Open-Meteo **Previous Runs API** (`*_previous_day1`: the value forecast
+  ~1 day earlier for each hour — an honest day-ahead lead, no leakage): forecast cloud cover, GHI, DNI,
+  DHI, temperature, humidity, dew point, pressure, wind.
+- **Geometry** (Solar Zenith Angle + clear-sky GHI/DNI/DHI) via `pvlib`.
+
+Four predictors on a per-city chronological 80/20 hold-out: **lag_only** (RF on geometry + τ−24 h lags,
+reproducing the day-ahead floor), **lag_nwp** (same + the forecast block — the test), **raw_nwp**
+(Open-Meteo's own forecast irradiance used directly), and **smart persistence** (reference).
+
+**Result — NWP fixes DNI (overall test set):**
+
+| Component | Model | nRMSE | R² |
+|---|---|---|---|
+| **DNI** | lag_only (no forecast) | 0.346 | 0.529 |
+| | **lag + NWP** | **0.207** | **0.831** |
+| | raw NWP (forecast direct) | 0.210 | 0.826 |
+| | smart persistence | 0.295 | 0.657 |
+| GHI | lag_only → lag+NWP | 0.182 → **0.110** | 0.913 → **0.968** |
+| DHI | lag_only → lag+NWP | 0.235 → **0.194** | 0.776 → **0.848** |
+
+Adding the forecast block cuts **DNI RMSE ~40%** and lifts **R² 0.53 → 0.83**. Every component improves,
+but DNI most — because forecast cloud cover is exactly the information the lag model lacked.
+
+**And it helps most where DNI was worst — the dusty north:**
+
+| City | lag_only DNI R² | lag+NWP DNI R² | DNI RMSE gain |
+|---|---|---|---|
+| Accra (coastal south) | 0.51 | 0.69 | −20% |
+| Tamale (mid-north) | 0.58 | 0.90 | **−52%** |
+| Bolgatanga (far north) | 0.48 | 0.88 | **−52%** |
+
+This is the direct confirmation of the diagnosis: **DNI's weakness was an information ceiling, not a
+model deficiency.** Hand the model tomorrow's forecast cloud state and the beam becomes forecastable —
+most dramatically in the northern cities that the whole project struggled with.
+
+**Honest caveats.**
+- These absolute numbers are **not comparable to the 0.72 / 0.40 figures above** — different dataset and
+  period (2025 Open-Meteo satellite vs 2017–2019 NSRDB). The valid comparison is *within* this POC
+  (lag_only vs lag_nwp on identical data), where the gap is large and real.
+- **Possible optimism:** Open-Meteo's satellite "actual" and its NWP forecast may share modelling
+  lineage, so their agreement could be flattered versus fully-independent ground truth (a physical
+  pyranometer). The direction and magnitude are unambiguous; treat the absolute values as best-case.
+- **Raw NWP ≈ lag+NWP** (0.210 vs 0.207): Open-Meteo's own forecast irradiance is already excellent, so
+  here most of the gain is the NWP itself, not the ML post-processing on top.
+
+**Status:** proof-of-concept on 3 cities / 1 year. A full 16-city, 2022–2024 build with figures is the
+natural next step if a production day-ahead system with NWP is wanted.
+
+**Reproducing:**
+
+```bash
+python notebooks/nwp_poc_fetch.py         # pull Open-Meteo actuals + +24h forecasts -> datasets/nwp_poc/
+python notebooks/nwp_poc_experiment.py    # train/evaluate -> results/ghana/nwp_poc.csv
+```
+
 ## Conclusion
 
 A lag-feature Random Forest gives a **usable 24-hour day-ahead forecast for Ghana**: positive skill over
 smart persistence everywhere, GHI/DHI R² ≈ 0.73–0.77. Absolute accuracy is bounded not by the model but
 by the **absence of weather forecasts** — the model is essentially as good as recent-past information
-allows, and the residual error lives in the unpredictable cloud component (worst for DNI). For a system
-that needs better beam (DNI) accuracy, the lever is weather-forecast (NWP) inputs, not a different
-regressor.
+allows, and the residual error lives in the unpredictable cloud component (worst for DNI). The NWP
+proof-of-concept above **confirms this directly**: adding +24 h forecast weather cuts day-ahead DNI error
+~40 % and lifts R² from 0.53 to 0.83, most of all in the northern cities. The lever for beam (DNI)
+accuracy is **weather-forecast (NWP) inputs, not a different regressor** — an information problem, now
+demonstrated, not a modelling one.
 
 ## Reproducing
 
