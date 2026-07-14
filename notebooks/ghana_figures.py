@@ -49,6 +49,9 @@ ibad_cities = ibad[~ibad["location"].str.contains("BASELINE")].copy()
 _da_path = os.path.join(RES, "ghana_dayahead.csv")                      # 24h day-ahead
 dayahead = pd.read_csv(_da_path) if os.path.exists(_da_path) else None
 
+_nwp_path = os.path.join(RES, "nwp_dayahead.csv")                       # 16-city NWP day-ahead
+nwp = pd.read_csv(_nwp_path) if os.path.exists(_nwp_path) else None
+
 
 def ci95(series):
     """(mean, half-width of 95% CI) across cities."""
@@ -263,10 +266,81 @@ def fig6():
     save(fig, "fig6_dayahead_skill.png")
 
 
+# ================================================================= Figure 7
+# 16-city NWP day-ahead: per-component nRMSE, lag-only vs lag+NWP vs raw-NWP vs
+# smart persistence, with 95% CI across the 16 cities.
+def fig7():
+    models = [("lag_only", "Lag-only\n(day-ahead floor)", C["s1"]),
+              ("lag_nwp", "Lag + NWP\nforecast", C["s3"]),
+              ("raw_nwp", "Raw NWP\n(no ML)", C["s2"]),
+              ("smart", "Smart\npersistence", C["accra"])]
+    pc = nwp[nwp.city != "ALL"]                        # per-city rows only (ALL has no spread)
+    fig, axes = plt.subplots(1, 3, figsize=(12, 4.3), sharey=True)
+    x = np.arange(len(models))
+    for ax, t in zip(axes, TARGETS):
+        means, errs, cols = [], [], []
+        for m, _, c in models:
+            d = pc[(pc.model == m) & (pc.target == t)]
+            mu, e = ci95(d["nRMSE"]); means.append(mu); errs.append(e); cols.append(c)
+        ax.bar(x, means, yerr=errs, capsize=5, color=cols, alpha=0.9,
+               error_kw=dict(ecolor="#222", lw=1.3))
+        for xi, mu, e in zip(x, means, errs):
+            ax.text(xi, mu + e + 0.008, f"{mu:.2f}", ha="center", va="bottom", fontsize=8.5)
+        ax.set_title(t, fontweight="bold")
+        ax.set_xticks(x)
+        ax.set_xticklabels([lab for _, lab, _ in models], fontsize=8)
+    axes[0].set_ylabel("nRMSE  (RMSE / mean irradiance)")
+    fig.suptitle("Day-ahead error with +24 h NWP forecast weather — 16 Ghana cities (lower is better)\n"
+                 "error bars = 95% CI across the 16 cities", fontweight="bold", fontsize=12)
+    fig.tight_layout(rect=[0, 0, 1, 0.90])
+    save(fig, "fig7_nwp_component_nrmse.png")
+
+
+# ================================================================= Figure 8
+# 16-city NWP day-ahead: DNI nRMSE vs latitude, lag-only vs lag+NWP, with
+# linear-fit regression confidence bands — the "north benefits most" story.
+def fig8():
+    pc = nwp[(nwp.city != "ALL") & (nwp.target == "DNI")]
+    lo = pc[pc.model == "lag_only"][["lat", "nRMSE"]].rename(columns={"nRMSE": "y"}).dropna()
+    ln = pc[pc.model == "lag_nwp"][["lat", "nRMSE"]].rename(columns={"nRMSE": "y"}).dropna()
+
+    fig, ax = plt.subplots(figsize=(8.6, 5.2))
+    xs = np.linspace(4.5, 11.2, 100)
+
+    def fit_band(d, color, label):
+        x, y = d["lat"].values, d["y"].values
+        ax.scatter(x, y, s=44, color=color, alpha=0.85, edgecolor="white", linewidth=0.6, zorder=3)
+        n = len(x)
+        b, a = np.polyfit(x, y, 1)
+        yhat = a + b * x
+        s_err = np.sqrt(np.sum((y - yhat)**2) / (n - 2))
+        xm = x.mean(); sxx = np.sum((x - xm)**2)
+        line = a + b * xs
+        se = s_err * np.sqrt(1.0 / n + (xs - xm)**2 / sxx)
+        tval = stats.t.ppf(0.975, n - 2)
+        ax.plot(xs, line, color=color, lw=2, label=f"{label}  (slope {b:+.03f} nRMSE/°lat)")
+        ax.fill_between(xs, line - tval * se, line + tval * se, color=color, alpha=0.18)
+
+    fit_band(lo, C["s1"], "Lag-only (no forecast weather)")
+    fit_band(ln, C["s3"], "Lag + NWP forecast")
+    ax.set_xlabel("City latitude (°N)   —   coastal south → Sahel north")
+    ax.set_ylabel("Day-ahead DNI nRMSE  (lower is better)")
+    ax.set_title("NWP fixes DNI most in the dusty north: day-ahead DNI error vs latitude\n"
+                 "shaded = 95% regression confidence band", fontweight="bold", fontsize=12)
+    ax.legend(loc="upper left", framealpha=0.9)
+    ax.set_ylim(bottom=0)
+    fig.tight_layout()
+    save(fig, "fig8_nwp_dni_latitude.png")
+
+
 if __name__ == "__main__":
     fig1(); fig2(); fig3(); fig4()
     if dayahead is not None:
         fig5(); fig6()
     else:
         print("(skipping day-ahead figures — results/ghana/ghana_dayahead.csv not found)")
+    if nwp is not None:
+        fig7(); fig8()
+    else:
+        print("(skipping NWP figures — results/ghana/nwp_dayahead.csv not found)")
     print("done -> docs/figures/")

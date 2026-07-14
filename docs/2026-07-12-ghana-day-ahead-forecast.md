@@ -191,8 +191,10 @@ most dramatically in the northern cities that the whole project struggled with.
 - **Raw NWP ≈ lag+NWP** (0.210 vs 0.207): Open-Meteo's own forecast irradiance is already excellent, so
   here most of the gain is the NWP itself, not the ML post-processing on top.
 
-**Status:** proof-of-concept on 3 cities / 1 year. A full 16-city, 2022–2024 build with figures is the
-natural next step if a production day-ahead system with NWP is wanted.
+**Status:** proof-of-concept on 3 cities / 1 year. This has since been **graduated to all 16 cities** —
+see [`2026-07-14-ghana-nwp-dayahead-full.md`](2026-07-14-ghana-nwp-dayahead-full.md), which confirms the
+result at national scale (DNI RMSE −33% overall, and the gain scaling with latitude from ~+20% on the
+coast to +50–56% in the far north).
 
 **Reproducing:**
 
