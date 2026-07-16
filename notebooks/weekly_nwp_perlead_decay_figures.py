@@ -118,7 +118,7 @@ def fig_skill_decay():
 # Absolute picture: nRMSE (top) and R2 (bottom) vs lead for lag+NWP / lag-only / climatology, per comp.
 def fig_nrmse_r2_vs_lead():
     lines = [("lag_nwp", "Lag + NWP", C["lag_nwp"], "-o"),
-             ("lag_only", "Lag-only (no forecast)", C["lag_only"], "-s"),
+             ("lag_only", "Lag-only (astronomy + history)", C["lag_only"], "-s"),
              ("clim", "Climatology", C["clim"], "--^")]
     fig, axes = plt.subplots(2, 3, figsize=(12.4, 7.2), sharex=True)
     x = np.array(LEADS)

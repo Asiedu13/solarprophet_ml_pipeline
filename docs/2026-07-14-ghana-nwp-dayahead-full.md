@@ -41,6 +41,12 @@ Four predictors, pooled across the 16 cities on a per-city chronological **80/20
 | **raw_nwp** | Open-Meteo's own forecast irradiance, used directly (pure physics, no ML). |
 | **smart** | Smart persistence, k(τ−24 h)·clear-sky(τ). Reference benchmark. |
 
+Both **lag_only** and **lag_nwp** forecast the same future irradiance; the only difference is the inputs
+each may use. lag_only relies on astronomy (geometry/clear-sky at the target hour) + recent history (the
+τ−24 h lags) alone, while lag_nwp additionally sees the +24 h NWP *weather* forecast (cloud/temperature/
+humidity/irradiance) for the target hour — so their gap is exactly the value that forecast weather adds.
+(Fuller explanation in [`2026-07-15-ghana-weekly-forecast.md`](2026-07-15-ghana-weekly-forecast.md).)
+
 RF: `n_estimators=200, min_samples_leaf=5`; `StandardScaler` fit on the training split only. Leakage
 checks: every NWP feature is a `*_previous_day1` value issued before τ; every lag is ≤ τ−24 h.
 

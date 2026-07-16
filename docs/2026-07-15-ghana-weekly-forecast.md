@@ -40,11 +40,35 @@ throughout: `n_estimators=200, min_samples_leaf=5`; `StandardScaler` on train on
 | Arm | What it is |
 |---|---|
 | **lag_nwp** | RF on geometry/clear-sky + lags **+ the +N-day NWP forecast block**. The test. |
-| **lag_only** | RF on geometry/clear-sky + lags only — **no forecast**. The NWP-free floor. |
+| **lag_only** | RF on geometry/clear-sky + lags only — **no weather-forecast input**. The NWP-free floor. |
 | **raw_nwp** | Open-Meteo's forecast irradiance used directly (pure physics, no ML). |
 | **smart** | Smart persistence, k(τ−24N)·clear-sky(τ). |
 | **clim** | Climatology, k_clim(city, month, hour)·clear-sky(τ), fit on the train split only. |
 | **clear** | Clear-sky, k = 1. |
+
+### What "lag-only" vs "lag+NWP" means
+
+A point of terminology, because it is the crux of the whole study. **Both** models produce a forecast of
+future irradiance — "lag-only" does *not* mean "not a forecast." The difference is *what each model is
+allowed to look at* when it makes that forecast. Both share two inputs: the **geometry / clear-sky** at
+the target hour (the sun's position and theoretical clear-sky irradiance — pure astronomy, known
+perfectly in advance for any date) and the **lagged actual irradiance** from N days earlier at the same
+hour (recent history). Only **lag+NWP** additionally sees the **NWP weather forecast for the target hour
+itself** — a numerical weather model's physics-based prediction of the actual sky that day: forecast cloud
+cover, temperature, humidity, irradiance.
+
+| Input available to the model | lag_only | lag+NWP |
+|---|---|---|
+| Geometry / clear-sky at target hour (astronomy) | ✓ | ✓ |
+| Lagged actual irradiance, N days earlier (history) | ✓ | ✓ |
+| **NWP-predicted weather at the target hour** | ✗ | **✓** |
+
+Intuitively, predicting next Tuesday's noon sunshine: **lag-only** knows exactly where the sun will be
+(astronomy) and what the last few days did at noon, but has no way to know whether *Tuesday specifically*
+will be cloudy — it can only extrapolate. **lag+NWP** is additionally told "the weather model expects
+Tuesday noon to be ~80 % cloud with dust." So lag-only is the accuracy floor reachable from astronomy +
+history alone, and lag+NWP measures exactly what a real weather forecast adds on top — which is the
+quantity this study tracks as it decays with lead.
 
 **Headline metric — marginal value of the forecast:** `skill = 1 − RMSE(lag_nwp)/RMSE(lag_only)`. This
 isolates what the *forecast* contributes on top of everything obtainable without it. It is the quantity
