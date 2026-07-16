@@ -114,6 +114,13 @@ weather, most of all where the whole project struggled: the north.
 - **Not comparable to the 2017–2019 NSRDB numbers** (nRMSE 0.72 / R² 0.43 in the main day-ahead doc):
   different dataset, period, and ground truth. The valid comparison is *within* this build — lag_only vs
   lag_nwp on identical data — where the gap is large, consistent across 16 cities, and physically ordered.
+- **The headline is a best-season slice.** The chronological 80/20 split tested only Oct 20–Dec 31 — peak
+  Harmattan, the driest and most synoptically-predictable window, where NWP is at its most skillful. The
+  follow-on weekly study ([`2026-07-15-ghana-weekly-forecast.md`](2026-07-15-ghana-weekly-forecast.md))
+  re-ran the identical day-1 forecast on an **all-season** interleaved split and found the same `raw_nwp`
+  variable's DNI R² falls 0.66 → 0.44 and the marginal DNI benefit drops from +33 % to **~+9 %**. The
+  direction, the MOS gain, and the latitude pattern all hold, but read the −33 % as the dry-season best
+  case; the representative, all-season day-ahead DNI benefit is closer to +9 %.
 - **Possible shared-lineage optimism:** Open-Meteo's satellite "actual" and its NWP forecast may share
   modelling lineage, so their agreement could be flattered relative to a fully independent ground truth
   (a physical pyranometer). The direction and the latitude pattern are unambiguous; treat the absolute
@@ -134,7 +141,10 @@ build stays in sync with the pooled dataset with no hardcoded values.
 
 ## What this unlocks
 
-With NWP now shown to fix the day-ahead beam problem nationally, the natural next step is the **weekly
+With NWP shown to fix the day-ahead beam problem nationally, the natural next step is the **weekly
 (168 h) horizon**: direct per-lead models for day 1…7 using Open-Meteo's `*_previous_day1 … _previous_day7`
-fixed-lead forecasts, benchmarked against climatology, reported as a skill-vs-horizon decay curve. That is
-deferred to a separate build.
+fixed-lead forecasts, benchmarked against climatology, reported as a skill-vs-horizon decay curve. That
+build is now done — see [`2026-07-15-ghana-weekly-forecast.md`](2026-07-15-ghana-weekly-forecast.md). It
+finds forecast weather adds decaying-but-positive value across the whole week (most on day 1, ~1–4 % by
+day 7), longest in the north — and, on its all-season split, puts the honest day-ahead DNI benefit at
+~+9 % (see the best-season caveat above).
