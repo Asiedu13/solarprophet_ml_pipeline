@@ -255,3 +255,11 @@ python notebooks/weekly_nwp_perlead_decay_figures.py        # -> docs/figures/we
 The fetch is resumable (it skips cities already on disk) and prints a per-lead integrity read-out;
 cities and coordinates are read from `datasets/ghana_pooled/merged_data.csv`, so the build stays in sync
 with the rest of the project.
+
+## Beyond the week
+
+This decay curve heading toward zero is exactly why the next horizon changes character. Once the forecast's
+anomaly signal is gone, the best you can do is the seasonal normal — so the **monthly** forecast is a
+climatology problem, not a weather-forecast one. That build closes the series:
+[`2026-07-16-ghana-monthly-forecast.md`](2026-07-16-ghana-monthly-forecast.md) shows the climatological
+normal is near-optimal at monthly range (GHI nRMSE ~7 %, DNI ~21 %) and that no cheap predictor beats it.
