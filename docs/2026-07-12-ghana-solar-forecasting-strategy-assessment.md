@@ -175,7 +175,7 @@ protocols — is driven by one committed script: `notebooks/ghana_pooled_pipelin
 **1. Install dependencies** (from the repo root):
 
 ```bash
-pip install -r requirements.txt
+uv sync --all-extras
 ```
 
 TensorFlow is optional. Without it the script prints `TensorFlow unavailable -> RF only` and trains

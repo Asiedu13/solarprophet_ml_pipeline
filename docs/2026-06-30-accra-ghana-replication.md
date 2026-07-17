@@ -149,7 +149,7 @@ blueprint in `README_TECHNICAL.md` §10 applies directly; point it at `models/ac
   `feature_scaler_*`/`target_scaler_*.pkl`. RF is the served model; all features now include
   `Solar Zenith Angle`.
 - `notebooks/Solar Radiation Prediction - Accra.ipynb` — executed, with plots
-- `datasets/fetch_nsrdb_ghana.py`, `requirements.txt`, `ACCRA_RUNBOOK.md`
+- `datasets/fetch_nsrdb_ghana.py`, `pyproject.toml`, `ACCRA_RUNBOOK.md`
 
 ## 8. Caveats & follow-ups
 - **CNN/LSTM trained** (TensorFlow 2.21.0) and saved alongside RF, but RF remained the best
@@ -163,8 +163,8 @@ blueprint in `README_TECHNICAL.md` §10 applies directly; point it at `models/ac
   should be regenerated.
 
 ## 9. How to reproduce
-See [`ACCRA_RUNBOOK.md`](../ACCRA_RUNBOOK.md). In short: install `requirements.txt`, set an NREL
-API key, run `python datasets/fetch_nsrdb_ghana.py`, then run the notebook top-to-bottom. To
+See [`ACCRA_RUNBOOK.md`](../ACCRA_RUNBOOK.md). In short: `uv sync --all-extras`, set an NREL
+API key, run `uv run python datasets/fetch_nsrdb_ghana.py`, then run the notebook top-to-bottom. To
 target another region (Kumasi, Tamale, …), re-run the fetch with `--lat/--lon/--out` and update
 the notebook's CONFIG cell.
 </content>

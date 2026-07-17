@@ -1,7 +1,29 @@
 [project]
 name = "solar-energy-forecast-nigeria"
 version = "0.1.0"
-description = "Add your description here"
+description = "Solar irradiance & energy forecasting for Ghana — day-ahead / weekly / monthly models and inference API"
 readme = "README.md"
-requires-python = ">=3.9"
-dependencies = []
+requires-python = ">=3.11"
+
+# Core runtime: everything needed to train/export the models AND run the inference API.
+dependencies = [
+    "pandas>=2",
+    "numpy>=2",
+    "scikit-learn>=1.5",
+    "joblib>=1.3",
+    "pvlib>=0.11",
+    "requests>=2.31",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "pydantic>=2",
+]
+
+# Optional feature sets. Install with e.g. `uv sync --extra viz` or `uv sync --all-extras`.
+[project.optional-dependencies]
+viz = ["matplotlib>=3.8", "seaborn>=0.13", "plotly>=5"]          # experiment figure scripts
+notebooks = ["jupyter", "notebook"]                              # the .ipynb workflow
+deep-learning = ["tensorflow>=2.16"]                             # only for the legacy CNN/LSTM models
+
+# Application/workspace, not an importable distribution — uv manages the env without building a wheel.
+[tool.uv]
+package = false

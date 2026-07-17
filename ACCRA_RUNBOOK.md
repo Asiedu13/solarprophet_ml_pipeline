@@ -15,12 +15,12 @@ and it spans **2017–2019 only**. Train/test on 2017–2018, hold out **2019** 
 ---
 
 ## 0. Prerequisites
-- Python 3.x with the project deps. Install once:
+- Python 3.11+ with the project deps, managed by [uv](https://docs.astral.sh/uv/). Install once:
   ```powershell
-  python -m pip install -r requirements.txt
+  uv sync --all-extras          # core + viz + notebooks + deep-learning
   ```
-  `pvlib` and `plotly` are required; `tensorflow` is **optional** (only for the CNN/LSTM
-  models — Random Forest, the selected best model, needs nothing extra).
+  `uv sync` alone gives the core model/serving stack; the `deep-learning` extra (`tensorflow`) is **optional**
+  — only the CNN/LSTM models need it; Random Forest, the selected best model, needs nothing extra.
 
 ## 1. Get a free NREL API key
 Sign up (instant): <https://developer.nrel.gov/signup/>. You'll also use your email — the
@@ -87,7 +87,7 @@ edit `wet_months` in CONFIG and re-run.
    note the north (e.g. Tamale) is unimodal Sahel, not bimodal like the coast.
 
 ## Troubleshooting
-- **`No matching distribution` / DNS errors on pip** — transient network; retry the install.
+- **`No matching distribution` / DNS errors during `uv pip install`** — transient network; retry the install.
 - **`tensorflow` won't install** — fine; the notebook auto-skips CNN/LSTM and runs RF only.
 - **`KeyError` on the PVLIB module/inverter name** — the CEC database key changed; reopen
   `datasets/CEC_Modules.csv` / `CEC_Inverters.csv` and update the name in the PVLIB cell.

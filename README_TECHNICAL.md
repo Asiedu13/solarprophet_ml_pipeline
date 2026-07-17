@@ -424,8 +424,8 @@ def make_forecast(req: ForecastRequest):
 
 Run it:
 ```bash
-pip install fastapi uvicorn scikit-learn joblib pandas
-uvicorn app:app --host 0.0.0.0 --port 8000
+uv pip install fastapi uvicorn scikit-learn joblib pandas
+uv run uvicorn app:app --host 0.0.0.0 --port 8000
 ```
 
 Example call:
@@ -455,7 +455,8 @@ chosen module/inverter and returns the AC-power series. Expose it as
 - **Load models once** at startup (module import or FastAPI `lifespan`), never
   per request — RF models can be large.
 - **Pin versions** of `scikit-learn`/`numpy`: a pickle trained on one version may
-  warn or break on another. Record the training versions in `requirements.txt`.
+  warn or break on another. The committed `uv.lock` pins the whole toolchain; the
+  exact training versions are also recorded in `models/horizon/manifest.json`.
 - **Pick the scenario** (`annual` / `wet` / `dry`) per request from the month, or
   expose it as a query parameter, to use the more accurate seasonal models.
 - **Validate ranges** of inputs (humidity 0–100, sensible pressure, etc.).
@@ -498,8 +499,8 @@ solar_energy_forecast_nigeria/
    ```
 2. Install dependencies:
    ```bash
-   pip install pandas numpy matplotlib seaborn scikit-learn tensorflow \
-               joblib pvlib plotly requests jupyter
+   uv sync --all-extras          # core + viz + notebooks + deep-learning (tensorflow)
+   # or `uv sync` for just the core model/serving stack (no jupyter/figures/tensorflow)
    ```
 3. Open and run the notebook top-to-bottom:
    ```bash

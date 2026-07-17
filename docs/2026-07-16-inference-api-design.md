@@ -336,9 +336,12 @@ serving/
 ├── openmeteo.py      # live fetch: satellite actuals + forecast NWP
 ├── energy.py         # pvlib ModelChain wrapper (irradiance + system → AC power/kWh)
 ├── registry.py       # cities.json / systems.json / manifest.json loaders
-├── schemas.py        # pydantic request/response models
-└── requirements.txt  # pinned (scikit-learn, numpy, pvlib, fastapi, uvicorn, requests, pandas)
+├── systems.py        # resolve + validate a `system` (preset name | inline spec)
+└── schemas.py        # pydantic request/response models
 ```
+
+Dependencies live in the root `pyproject.toml` (core deps include the serving stack) with a committed
+`uv.lock` for reproducibility — there is no separate `requirements.txt`.
 
 `features.py` is the shared contract between training and serving: `notebooks/export_inference_artifacts.py`
 and the service both build feature vectors through it, so the two can never drift.
@@ -346,9 +349,9 @@ and the service both build feature vectors through it, so the two can never drif
 ## 8. Running it
 
 ```bash
-pip install fastapi uvicorn scikit-learn joblib pandas pvlib requests
-python notebooks/export_inference_artifacts.py     # one-off: write models/horizon/
-uvicorn serving.app:app --host 0.0.0.0 --port 8000
+uv sync                                                   # env from pyproject.toml + uv.lock
+uv run python notebooks/export_inference_artifacts.py     # one-off: write models/horizon/
+uv run uvicorn serving.app:app --host 0.0.0.0 --port 8000
 ```
 
 Production notes: load artifacts once at startup (FastAPI `lifespan`); pin `scikit-learn`/`numpy` to the
