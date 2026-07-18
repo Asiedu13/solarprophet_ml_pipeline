@@ -39,10 +39,11 @@ Refits the deployable arm on **all** data (no hold-out) and writes `models/horiz
 
 - **Offline:** day-ahead predictions matched actuals within a few W/m² (GHI 406 vs 416, DNI 370 vs 401,
   DHI 147 vs 146); energy clips correctly at the inverter rating.
-- **HTTP (running server):** `/health`, `/cities`, `/modules?q=trina` (1,312 hits), `/inverters`,
-  `/systems`; **`/forecast/day-ahead` & `/forecast/weekly` returned real live Open-Meteo forecasts**;
-  `/energy/*` (Tamale day-ahead ≈ 23.9 kWh); `/predict`; and correct error shapes (`404 unknown_city`,
-  `422 invalid_system` with a search hint).
+- **HTTP (running server; all routes under the `/v1` prefix):** `/v1/health`, `/v1/cities`,
+  `/v1/modules?q=trina` (1,312 hits), `/v1/inverters`, `/v1/systems`; **`/v1/forecast/day-ahead` &
+  `/v1/forecast/weekly` returned real live Open-Meteo forecasts**; `/v1/energy/*` (Tamale day-ahead ≈
+  23.9 kWh); `/v1/predict`; and correct error shapes (`404 unknown_city`, `422 invalid_system` with a
+  search hint).
 
 ## Bugs fixed during the build
 

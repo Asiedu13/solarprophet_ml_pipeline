@@ -23,8 +23,9 @@ stage is the design; Stage 7 is the build.
 - **Energy is a core capability.** Because pvlib is a *modelling* concern (same class as the ML), the
   irradiance→kWh step lives in the service, exposed as `/energy/*` — not in the backend. Irradiance is
   site-universal; energy is system-specific, so they're separate endpoints.
-- **Endpoints:** discovery (`/cities`, `/modules`, `/inverters`, `/systems`),
-  `/forecast/{day-ahead,weekly,monthly}`, `/energy/{…}`, low-level `/predict/{…}`.
+- **Endpoints** (all versioned under a **`/v1`** prefix): discovery (`/v1/cities`, `/v1/modules`,
+  `/v1/inverters`, `/v1/systems`), `/v1/forecast/{day-ahead,weekly,monthly}`, `/v1/energy/{…}`,
+  low-level `/v1/predict/{…}`, plus `/v1/health`.
 - **The `system` schema** grounded in pvlib: a `model` discriminator (`cec` | `pvwatts`), orientation
   (tilt **and** azimuth), array scaling, and optional environment keys — with pvlib internals
   (temperature model, transposition, raw parameter dicts) kept server-side. **Temperature & wind are

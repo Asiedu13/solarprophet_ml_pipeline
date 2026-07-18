@@ -3,7 +3,10 @@
 *A staged narrative of everything tried on this project, from its Nigerian origins through the Ghana
 adaptation to the deployed inference API. Git commit hashes are given as anchors; dates are commit dates.*
 
-*Compiled 2026-07-17. Current state: branch `feat/inference-v1`, working tree clean, HEAD = `e4c2afa`.*
+*Compiled 2026-07-17; the stage docs were committed as `ecee158` (2026-07-18, "history of the workflow of the
+project"), then cross-checked against the code, `docs/`, and `results/` on 2026-07-18 (metrics in Stages 1–2
+filled in, endpoint `/v1` prefix and a mislocated DNI figure corrected). Current state: branch
+`feat/inference-v1`, working tree clean, HEAD = `ecee158`.*
 
 ---
 
@@ -57,14 +60,18 @@ surrounding README/LICENSE/notebook edits.
 ## Stage 1 — Ghana replication (2026-06-30)
 
 **Commits:** `0c7b766` (initial GH train replication) · `93311ec` (retrained w/ solar zenith + TensorFlow DL).
-Doc: `docs/2026-06-30-accra-ghana-replication.md`, `ACCRA_RUNBOOK.md`.
+Docs: `docs/2026-06-30-accra-ghana-replication.md`, `docs/2026-07-10-accra-improvements.md`, `ACCRA_RUNBOOK.md`.
 
 **What was tried**
 - Port the Ibadan pipeline to **Ghana** (starting with Accra), pulling NSRDB for Ghanaian cities.
 - Retrain with **Solar Zenith Angle** added as a feature; re-ran the CNN/LSTM path too.
+- **Follow-up hardening (2026-07-10):** a day-blocked (leakage-free) train/test split and a **GHI-only**
+  clear-sky-index target (applying the index to all three components collapsed DHI R² 0.81 → 0.55).
 
 **What was learned**
-- The methodology transfers to Ghana; zenith is a useful geometry feature. Sets up the multi-city push.
+- The methodology transfers to Ghana (Accra 2019 hold-out GHI nRMSE **0.195** / R² 0.914 ≈ Ibadan's ~0.19;
+  ~704 kWh/year PV); annual beats seasonal; zenith is a useful geometry feature. The 07-10 fixes are
+  performance-neutral but methodologically important. Sets up the multi-city push.
 
 ---
 
@@ -81,8 +88,13 @@ Docs: `docs/2026-07-12-ghana-solar-forecasting-strategy-assessment.md`,
 - First cut at a **day-ahead** forecast.
 
 **What was learned**
-- A pooled national model is the workable base; established the 16-city evaluation harness and the
-  chronological hold-out. Day-ahead surfaced the problem that dominates the next stage.
+- A pooled national model is the workable base — retraining on Ghana cuts GHI RMSE ~**40%** / DNI ~**31%**
+  vs reusing Ibadan, and a **geo-aware** pooled RF generalises even to never-trained cities (leave-one-city-out
+  GHI 71.1 / 0.16 / R² 0.94). RF is the practical pick (LSTM only marginally better). Established the 16-city
+  evaluation harness and the chronological hold-out.
+- Day-ahead v1 has positive skill everywhere (GHI R² 0.77, +0.26 vs persistence) but surfaced the problem
+  that dominates the next stage: **DNI plateaued at R² ≈ 0.43** and a targeted recovery sweep moved it < 1% —
+  an *information* ceiling, first confirmed by a 3-city NWP proof-of-concept (DNI RMSE −40%).
 
 ---
 
@@ -163,8 +175,8 @@ Scripts: `monthly_climatology_ceiling_experiment.py`, `monthly_climatology_ceili
 **What was tried / decided** (through an extended design conversation):
 - **Boundary:** a self-sufficient inference service that fetches its own weather (Open-Meteo) and owns the
   physics (pvlib), so the application backend stays weather- and physics-free. Energy is a **core** capability.
-- **Endpoints:** discovery (`/cities`, `/modules`, `/inverters`, `/systems`), `/forecast/{day-ahead,weekly,
-  monthly}`, `/energy/{…}`, low-level `/predict/{…}`.
+- **Endpoints** (all under a **`/v1`** prefix): discovery (`/v1/cities`, `/v1/modules`, `/v1/inverters`,
+  `/v1/systems`), `/v1/forecast/{day-ahead,weekly,monthly}`, `/v1/energy/{…}`, low-level `/v1/predict/{…}`.
 - **The `system` schema:** the full API-facing key list grounded in pvlib (CEC vs PVWatts paths, orientation,
   scaling, environment) — with the deep pvlib internals kept server-side.
 - **CEC naming decision:** canonical names = the **spaced** `Name` from `datasets/CEC_Modules.csv` (Path B),
