@@ -43,8 +43,13 @@ def fetch_forecast(lat: float, lon: float, days: int = 8) -> pd.DataFrame:
                                    forecast_days=days, timezone="UTC"))
 
 
-def fetch_recent_actuals(lat: float, lon: float, alt: float, past_days: int = 10) -> pd.DataFrame:
-    """Recent satellite actuals + their clear-sky index, for the lag features. Empty frame if none."""
+def fetch_recent_actuals(lat: float, lon: float, alt: float, past_days: int = 15) -> pd.DataFrame:
+    """Recent satellite actuals + their clear-sky index, for the lag features. Empty frame if none.
+
+    Default `past_days` is 15 to cover the weekly GRU's worst-case encoder window (lead N=7 with K=7 same-hour
+    daily observations reaches back 13 days; +2 days buffer for satellite staleness). Day-ahead only needs
+    24 h and monthly none, but a single fetch shared across horizons is simpler than horizon-specific ranges.
+    """
     end = dt.date.today()
     start = end - dt.timedelta(days=past_days)
     df = _get(SAT_URL, dict(latitude=lat, longitude=lon, hourly=",".join(SAT_VARS),
@@ -105,47 +110,151 @@ def assemble_dayahead(city_meta, target_date: dt.date, nwp_df, recent):
     return feat, prov
 
 
-def assemble_weekly_lead(city_meta, lead: int, target_date: dt.date, nwp_df, recent):
-    art = I.load_weekly(lead)
-    nwp_cols = [c for c in art["features"] if c.startswith("nwp_")]
+def assemble_weekly_gru(city_meta, lead: int, target_date: dt.date, nwp_df, recent):
+    """Assemble the WeeklyGRU input tensors + geometry frame for the 24 hourly slots of `target_date` at
+    lead N. Returns (bundle, provenance) where bundle is:
+
+      times   : pandas DatetimeIndex, length 24
+      feat    : DataFrame(times) with geometry + nwp_<var> columns (for the energy path + night mask)
+      enc     : ndarray shape (24, K, 3) — same-hour daily history [GHI_act, DNI_act, DHI_act], ordered
+                 j=0 (closest, tau-24N) -> j=K-1 (furthest, tau-24(N+K-1))
+      known   : ndarray shape (24, D) — [zenith, cs_ghi, cs_dni, cs_dhi, lat, sinH, cosH, sinDOY, cosDOY,
+                                          lead/7, nwp_shortwave, nwp_dni, nwp_dhi, nwp_cloud, nwp_temp, nwp_rh]
+
+    Encoder rows missing from `recent` (stale satellite tail, cache gap) fall back to the (city, month, hour)
+    climatology k-shape * clear-sky at the lag time — the same fallback the day-ahead lag builder uses.
+    """
+    from .models import WEEKLY_K_DAYS as K
+    lat, lon, alt = city_meta["lat"], city_meta["lon"], city_meta["alt"]
     times = pd.date_range(f"{target_date}T00:00", f"{target_date}T23:00", freq="1h")
-    feat, prov = _assemble(times, city_meta, target_date.month, nwp_df, nwp_cols,
-                           24 * lead, F.lag_columns_weekly(lead), recent)
+    feat = F.geometry(times, lat, lon, alt)
+
+    # NWP block at the target hour: bare-name columns from the current forecast API (there is only one
+    # canonical forecast to serve, unlike training where Previous-Runs supplied a distinct `_dayN` variant).
+    nwp_at = nwp_df.set_index("time")
+    for v in F.NWP_BASE:
+        feat[f"nwp_{v}"] = nwp_at[v].reindex(times).values if v in nwp_at else np.nan
+
+    # Encoder [24, K, 3] — pull K same-hour daily actuals per target hour, then climatology-fill any gaps.
+    enc = np.full((len(times), K, 3), np.nan, dtype=np.float32)
+    rk = recent.set_index("time") if (recent is not None and len(recent)) else None
+    lag_times_flat = pd.DatetimeIndex(
+        [tau - pd.Timedelta(hours=24 * (lead + j)) for tau in times for j in range(K)])
+    if rk is not None:
+        act = rk.reindex(lag_times_flat)[["GHI_act", "DNI_act", "DHI_act"]].to_numpy(dtype=np.float32)
+        enc = act.reshape(len(times), K, 3)
+
+    if np.isnan(enc).any():
+        # climatology fallback: k(city,month,hour) * clear-sky(lat,lon,alt) at each lag time
+        kc = I.kclim_frame(city_meta["city"], target_date.month)
+        cs_lag = F.geometry(lag_times_flat, lat, lon, alt)
+        cs_ghi = cs_lag["cs_ghi"].to_numpy(dtype=np.float32).reshape(len(times), K)
+        cs_dni = cs_lag["cs_dni"].to_numpy(dtype=np.float32).reshape(len(times), K)
+        cs_dhi = cs_lag["cs_dhi"].to_numpy(dtype=np.float32).reshape(len(times), K)
+        k_h = kc.reindex(lag_times_flat.hour).fillna(0.0)
+        kghi = k_h["kGHI"].to_numpy(dtype=np.float32).reshape(len(times), K)
+        kdni = k_h["kDNI"].to_numpy(dtype=np.float32).reshape(len(times), K)
+        kdhi = k_h["kDHI"].to_numpy(dtype=np.float32).reshape(len(times), K)
+        fb = np.stack([kghi * cs_ghi, kdni * cs_dni, kdhi * cs_dhi], axis=-1)
+        miss = ~np.isfinite(enc)
+        enc = np.where(miss, fb, enc)
+    enc = np.clip(np.nan_to_num(enc, nan=0.0), 0, None)
+
+    # Known [24, D] via the shared row-form builder.
+    doys = times.dayofyear.to_numpy()
+    D = 10 + len(F.NWP_BASE)
+    known = np.zeros((len(times), D), dtype=np.float32)
+    for i in range(len(times)):
+        nwp_row = feat.iloc[i][[f"nwp_{v}" for v in F.NWP_BASE]].rename(
+            lambda c: c[len("nwp_"):])
+        known[i] = F.build_weekly_known(feat.iloc[i], lat, lead, int(doys[i]), nwp_row)
+    # NaN-safe: any missing NWP variable (shouldn't happen with fetch_forecast but be defensive)
+    known = np.nan_to_num(known, nan=0.0)
+
+    staleness = None
+    if rk is not None and len(rk):
+        hrs = (pd.Timestamp.utcnow().tz_localize(None) - rk.index.max()).total_seconds() / 3600
+        staleness = round(max(0.0, hrs), 1)
+    feat = feat.copy()
     feat["time"] = times
-    return feat, prov
+    return ({"times": times, "feat": feat, "enc": enc, "known": known, "lead": int(lead)},
+            {"encoder_days": int(K), "lag_staleness_hours": staleness,
+             "encoder_fallback": "climatology" if rk is None or np.isnan(enc).any() else None})
 
 
-def assemble_supplied(city_meta, rows: list[dict], lead: int | None):
-    """Build a feature frame from CALLER-SUPPLIED rows (the /predict path). Each row: a `time`, the
-    `nwp_<var>` values, and optional `recent_actuals` {GHI,DNI,DHI} for the lag features. Reuses the exact
-    same `_assemble` as the live path, so /predict and /forecast produce identical features."""
+def assemble_supplied_dayahead(city_meta, rows: list[dict]):
+    """Build the day-ahead RF feature frame from CALLER-SUPPLIED rows. Each row: `time`, `nwp_<var>` values,
+    and optional `recent_actuals` {GHI,DNI,DHI} placed at (time - 24h) for the lag features. Reuses the exact
+    same `_assemble` as the live path so /predict and /forecast produce identical features."""
     df = pd.DataFrame(rows)
     if "time" not in df:
         raise HTTPException(422, {"code": "missing_time", "message": "each row needs a 'time'"})
     times = pd.DatetimeIndex(pd.to_datetime(df["time"]))
-    lead = lead or 0
-    offset = 24 * lead if lead else 24
-    lag_names = F.lag_columns_weekly(lead) if lead else F.lag_columns_dayahead()
-    nwp_cols = ([c for c in I.load_weekly(lead)["features"] if c.startswith("nwp_")] if lead
-                else [c for c in I.load_dayahead()["features"] if c.startswith("nwp_")])
+    nwp_cols = [c for c in I.load_dayahead()["features"] if c.startswith("nwp_")]
 
-    # nwp_df keyed by time, columns = bare var names (strip 'nwp_' and any '_day{n}')
     nwp_df = pd.DataFrame({"time": times})
     for col in [c for c in df.columns if c.startswith("nwp_")]:
         var = col[len("nwp_"):].rsplit("_day", 1)[0]
         nwp_df[var] = df[col].values
 
-    # recent actuals placed at (time - offset); compute their k via geometry
     recent = None
     if "recent_actuals" in df and df["recent_actuals"].notna().any():
         ra = pd.json_normalize(df["recent_actuals"])
-        lag_times = times - pd.Timedelta(hours=offset)
+        lag_times = times - pd.Timedelta(hours=24)
         g = F.geometry(lag_times, city_meta["lat"], city_meta["lon"], city_meta["alt"])
         recent = pd.DataFrame({"time": lag_times})
         for t in F.TARGETS:
             recent[t + "_act"] = pd.to_numeric(ra.get(t), errors="coerce").values
             recent["k" + t] = F.kindex(recent[t + "_act"].values, g[F.CSCOL[t]].values)
 
-    feat, prov = _assemble(times, city_meta, int(times[0].month), nwp_df, nwp_cols, offset, lag_names, recent)
+    feat, prov = _assemble(times, city_meta, int(times[0].month), nwp_df, nwp_cols, 24,
+                           F.lag_columns_dayahead(), recent)
     feat["time"] = times
     return feat, prov
+
+
+def assemble_supplied_weekly_gru(city_meta, rows: list[dict], lead: int):
+    """Build the WeeklyGRU input bundle from CALLER-SUPPLIED rows (offline /predict/weekly).
+
+    Each row must include:
+      time                    ISO target hour tau
+      nwp_<var>               the 6 forecast variables at tau (bare names, e.g. nwp_shortwave_radiation)
+      encoder                 list of K=7 [GHI, DNI, DHI] arrays, j=0 = tau-24N (closest), j=6 = tau-24(N+6)
+
+    Returns the same bundle shape as openmeteo.assemble_weekly_gru so inference.predict_weekly_gru is reused.
+    """
+    from .models import WEEKLY_K_DAYS as K
+    if not (1 <= lead <= 7):
+        raise HTTPException(422, {"code": "invalid_lead", "message": "weekly predict needs lead 1..7"})
+    df = pd.DataFrame(rows)
+    if "time" not in df:
+        raise HTTPException(422, {"code": "missing_time", "message": "each row needs a 'time'"})
+    if "encoder" not in df:
+        raise HTTPException(422, {"code": "missing_encoder",
+                                  "message": f"each weekly-predict row needs 'encoder': K={K} rows of [GHI,DNI,DHI]"})
+    times = pd.DatetimeIndex(pd.to_datetime(df["time"]))
+    lat, lon, alt = city_meta["lat"], city_meta["lon"], city_meta["alt"]
+    feat = F.geometry(times, lat, lon, alt)
+    for v in F.NWP_BASE:
+        col = f"nwp_{v}"
+        feat[col] = pd.to_numeric(df[col], errors="coerce").values if col in df else np.nan
+
+    enc = np.array([np.asarray(r, dtype=np.float32) for r in df["encoder"].tolist()])
+    if enc.ndim != 3 or enc.shape[1:] != (K, 3):
+        raise HTTPException(422, {"code": "bad_encoder_shape",
+                                  "message": f"each 'encoder' must be shape [{K}, 3]; got {enc.shape[1:]}"})
+    enc = np.clip(np.nan_to_num(enc, nan=0.0), 0, None)
+
+    doys = times.dayofyear.to_numpy()
+    D = 10 + len(F.NWP_BASE)
+    known = np.zeros((len(times), D), dtype=np.float32)
+    for i in range(len(times)):
+        nwp_row = feat.iloc[i][[f"nwp_{v}" for v in F.NWP_BASE]].rename(
+            lambda c: c[len("nwp_"):])
+        known[i] = F.build_weekly_known(feat.iloc[i], lat, lead, int(doys[i]), nwp_row)
+    known = np.nan_to_num(known, nan=0.0)
+
+    feat = feat.copy()
+    feat["time"] = times
+    return ({"times": times, "feat": feat, "enc": enc, "known": known, "lead": int(lead)},
+            {"source": "supplied"})

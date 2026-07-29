@@ -48,8 +48,15 @@ class EnergyMonthlyRequest(BaseModel):
 
 
 class PredictRequest(BaseModel):
-    """Low-level: supply feature rows, skip the live fetch. Each row carries nwp_* values and (optionally)
-    recent_actuals for the lag features. `lead` is required only for the weekly horizon (1..7)."""
+    """Low-level: supply feature rows, skip the live fetch. Payload varies by horizon:
+
+    day-ahead — each row: {time, nwp_<var>..., recent_actuals: {GHI, DNI, DHI}}. `lead` unused.
+    weekly    — each row: {time, nwp_<var>..., encoder: [[GHI, DNI, DHI], ... (K=7 rows)]}. `lead` required
+                (1..7); `encoder[j]` is the same-hour actual j+lead days before the target hour.
+
+    See docs/2026-07-16-inference-api-design.md for the schema of `nwp_<var>` (bare names, e.g.
+    nwp_shortwave_radiation, nwp_temperature_2m, ...).
+    """
     city: str
     lead: Optional[int] = None
     rows: list[dict[str, Any]]

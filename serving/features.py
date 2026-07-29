@@ -112,3 +112,39 @@ def build_training_weekly(df: pd.DataFrame) -> pd.DataFrame:
         for b in LAG_BASES:
             df[f"{b}_lag{n}"] = df[b].shift(24 * n)
     return df
+
+
+# ------------------------------------------------------------------ WEEKLY GRU feature builders (serving)
+# The Stage-9 gapped GRU (models/horizon/weekly/gru/, trained by notebooks/rnn_weekly_experiment.py) reads
+# TWO blocks per (city, target hour tau, lead N):
+#   * an ENCODER of shape [K, 3] — the last K=7 same-hour daily observations of [GHI, DNI, DHI], starting
+#     at issue time (tau - 24N) and stepping back 24h at each step; and
+#   * a KNOWN vector fusing astronomy at tau, cyclic time, lead/K, and the +24N h NWP forecast.
+# Both mirror rnn_weekly_experiment.build_samples exactly.
+def build_weekly_encoder(recent_at_lag_times: pd.DataFrame, k: int) -> np.ndarray:
+    """Same-hour daily encoder [K, 3] for one target time. `recent_at_lag_times` must be K rows keyed 0..K-1
+    with columns GHI_act, DNI_act, DHI_act ordered j=0 (closest, tau-24N) -> j=K-1 (furthest, tau-24(N+K-1))."""
+    arr = recent_at_lag_times[[t + "_act" for t in TARGETS]].to_numpy(dtype=np.float32)
+    if arr.shape != (k, 3):
+        raise ValueError(f"encoder shape {arr.shape} != (K={k}, 3)")
+    return arr
+
+
+def build_weekly_known(geometry_row: pd.Series, lat: float, lead: int, doy: int,
+                       nwp_row: pd.Series | None) -> np.ndarray:
+    """Row-form known vector for one target hour. Matches the exact ordering used at training:
+       [zenith, cs_ghi, cs_dni, cs_dhi, lat, sin(2piH/24), cos(2piH/24), sin(2piDOY/365), cos(2piDOY/365),
+        lead/7, nwp_shortwave, nwp_dni, nwp_dhi, nwp_cloud, nwp_temp, nwp_rh]
+    The trailing 6 NWP entries are appended only when the shipped GRU was trained with use_nwp=True
+    (which is the case for the Stage-9 model). Pass `nwp_row=None` to omit them (kb-only variant)."""
+    hour = float(geometry_row["Hour"])
+    base = np.array([float(geometry_row["zenith"]), float(geometry_row["cs_ghi"]),
+                     float(geometry_row["cs_dni"]), float(geometry_row["cs_dhi"]),
+                     float(lat),
+                     np.sin(2 * np.pi * hour / 24), np.cos(2 * np.pi * hour / 24),
+                     np.sin(2 * np.pi * doy / 365), np.cos(2 * np.pi * doy / 365),
+                     float(lead) / 7.0], dtype=np.float32)
+    if nwp_row is None:
+        return base
+    nwp = np.array([float(nwp_row.get(v, np.nan)) for v in NWP_BASE], dtype=np.float32)
+    return np.concatenate([base, nwp])

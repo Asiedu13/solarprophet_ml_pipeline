@@ -60,19 +60,36 @@ models/horizon/
 ├── dayahead/
 │   ├── GHI_rf.pkl  DNI_rf.pkl  DHI_rf.pkl          # RandomForests, fit on ALL 2025 data
 │   ├── GHI_scaler.pkl  DNI_scaler.pkl  DHI_scaler.pkl
+│   ├── residuals.json                               # per-target p10/p90 residuals for P10/P90 bands
 │   └── features.json                                # exact ordered feature list
 ├── weekly/
-│   └── lead1/ … lead7/  (same 6 files + features.json each)   # 7 per-lead model sets
+│   └── gru/
+│       ├── GHI.pt  DNI.pt  DHI.pt                   # Stage-9 gapped GRU state_dicts, pooled across
+│       │                                            # cities + leads (see docs/2026-07-28-stage-9-*.md)
+│       ├── GHI_norm.json  DNI_norm.json  DHI_norm.json           # encoder/known/y z-stats + arch config
+│       ├── GHI_residuals.json  DNI_residuals.json  DHI_residuals.json   # per-lead p10/p90 residuals
+│       └── arch.json                                # {hidden, k_days, known_dim, use_nwp}
 ├── monthly/
-│   └── climatology.csv        # city, month, GHI, DNI, DHI, + p10/p90 (inter-annual spread)
+│   ├── climatology.csv        # city, month, GHI, DNI, DHI, + p10/p90 (inter-annual spread)
+│   └── kclim.csv              # (city, month, hour) → k-index shape (lag fallback + energy profile)
 ├── cities.json                # 16 cities → lat, lon, alt
 ├── systems.json               # named default PV systems (e.g. default_5kw)
-└── manifest.json              # sklearn/numpy versions, train window, per-model metrics, export date
+└── manifest.json              # sklearn/numpy/torch versions, train windows, architectures per horizon,
+                               # per-horizon carried metrics, export date
 ```
 
-`manifest.json` pins the library versions (pickles are version-sensitive) and carries the experiment metrics
-so the service can surface them (e.g. as uncertainty bands). The monthly "model" is not an ML model — it is
-the per-city, per-month climatological normal, exported as a lookup table.
+`manifest.json` pins the library versions (pickles + torch state_dicts are version-sensitive), records
+the architecture per horizon, and carries the experiment metrics so the service can surface them.
+The monthly "model" is not an ML model — it is the per-city, per-month climatological normal, exported as
+a lookup table.
+
+**Architecture per horizon:**
+
+| Horizon | Architecture | Source |
+|---|---|---|
+| day-ahead | RF+NWP (`rf_lag_nwp`) per target | Stage 3 (docs/2026-07-27-stage-3-*.md) |
+| weekly | Stage-9 gapped GRU, pooled across cities + leads | Stage 9 (docs/2026-07-28-stage-9-rnn-benchmark.md) |
+| monthly | per-`(city, month)` climatology lookup | Stage 5 (docs/2026-07-28-stage-5-*.md) |
 
 ## 3. Endpoint catalogue
 
@@ -96,9 +113,13 @@ the per-city, per-month climatological normal, exported as a lookup table.
 ## 4. Every endpoint — request, response, and use
 
 ### `GET /v1/health`
-**Use:** load balancer / readiness probe; confirms artifacts are loaded.
+**Use:** load balancer / readiness probe; confirms artifacts are loaded and reports the shipped
+architecture per horizon.
 ```json
-{ "status": "ok", "artifacts": "2026-07-16", "sklearn": "1.5.1", "cities": 16 }
+{ "status": "ok", "artifacts": "2026-07-28",
+  "versions": { "sklearn": "1.5.1", "numpy": "2.5.1", "pandas": "3.0.3", "torch": "2.5.1" },
+  "architectures": { "dayahead": "rf_lag_nwp", "weekly": "gru_gapped_stage9", "monthly": "climatology" },
+  "cities": 16 }
 ```
 
 ### `GET /v1/cities`
@@ -131,40 +152,47 @@ search box, or to validate before an energy call).
 ```
 
 ### `GET /v1/forecast/day-ahead`
-**Use:** "what will the sun do at this city tomorrow?" The everyday call.
+**Use:** "what will the sun do at this city tomorrow?" The everyday call. Every hourly row also carries
+**P10/P90** intervals derived from held-out residual quantiles of the shipped RF.
 **Request:** `?city=accra` (optional `&date=2026-07-17`, defaults to tomorrow)
 ```json
 {
   "city": "accra", "lat": 5.61, "horizon": "day-ahead",
-  "issued_at": "2026-07-16T09:12:00Z", "target_date": "2026-07-17", "units": "W/m2",
+  "issued_at": "2026-07-28T09:12:00Z", "target_date": "2026-07-29", "units": "W/m2",
   "hourly": [
-    { "time": "2026-07-17T06:00:00Z", "GHI": 118.4, "DNI": 201.7, "DHI": 74.9 },
-    { "time": "2026-07-17T12:00:00Z", "GHI": 612.5, "DNI": 431.2, "DHI": 188.3 }
+    { "time": "2026-07-29T12:00:00Z",
+      "GHI": 612.5, "GHI_p10": 528.4, "GHI_p90": 690.1,
+      "DNI": 431.2, "DNI_p10": 302.7, "DNI_p90": 555.9,
+      "DHI": 188.3, "DHI_p10": 152.4, "DHI_p90": 224.5 }
   ],
   "daily_mean_daytime": { "GHI": 432.0, "DNI": 288.5, "DHI": 165.1 },
   "provenance": {
-    "model": "lag_nwp RF", "nwp_run": "open-meteo forecast 2026-07-16T00Z",
-    "lags_used": true, "lag_staleness_hours": 30, "lag_fallback": null
+    "model": "rf_lag_nwp", "bands": "residual quantiles from held-out fold",
+    "lag_staleness_hours": 30, "lag_fallback": null
   }
 }
 ```
 
 ### `GET /v1/forecast/weekly`
-**Use:** a 7-day irradiance outlook; each day tagged with its lead (the forecast is honestly weaker further
-out).
+**Use:** a 7-day irradiance outlook from the Stage-9 gapped GRU (one pooled model per target across all
+cities and all leads). Each day tagged with its lead; P10/P90 bands widen with lead per the held-out
+residual quantiles.
 **Request:** `?city=tamale`
 ```json
 {
   "city": "tamale", "lat": 9.41, "horizon": "weekly",
-  "issued_at": "2026-07-16T09:12:00Z", "units": "W/m2",
+  "issued_at": "2026-07-28T09:12:00Z", "units": "W/m2",
   "days": [
-    { "lead_days": 1, "date": "2026-07-17",
+    { "lead_days": 1, "date": "2026-07-29",
       "daily_mean_daytime": { "GHI": 455.2, "DNI": 372.4, "DHI": 158.0 },
-      "hourly": [ { "time": "2026-07-17T12:00:00Z", "GHI": 640.1, "DNI": 511.3, "DHI": 171.2 } ] },
-    { "lead_days": 7, "date": "2026-07-23",
-      "daily_mean_daytime": { "GHI": 441.0, "DNI": 300.7, "DHI": 172.5 }, "hourly": [] }
+      "hourly": [ { "time": "2026-07-29T12:00:00Z",
+                    "GHI": 640.1, "GHI_p10": 552.0, "GHI_p90": 720.4,
+                    "DNI": 511.3, "DNI_p10": 383.7, "DNI_p90": 635.8,
+                    "DHI": 171.2, "DHI_p10": 138.6, "DHI_p90": 205.0 } ],
+      "provenance": { "encoder_days": 7, "lag_staleness_hours": 14, "encoder_fallback": null } }
   ],
-  "provenance": { "models": "7 per-lead lag_nwp RFs", "nwp_run": "…2026-07-16T00Z",
+  "provenance": { "model": "gru_gapped_stage9",
+                  "bands": "per-lead residual quantiles from held-out fold",
                   "skill_note": "forecast anomaly skill decays with lead; day 7 ≈ climatology" }
 }
 ```

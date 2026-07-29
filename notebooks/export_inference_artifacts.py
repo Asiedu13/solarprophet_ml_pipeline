@@ -2,23 +2,27 @@
 Export the deployable horizon models to disk for serving (the training->inference bridge).
 
 The horizon experiments (nwp_ghana_experiment.py, nwp_ghana_weekly_experiment.py,
-monthly_climatology_ceiling_experiment.py) train in-memory and keep only metrics. This script REFITS the
-deployable arm (lag_nwp) on ALL available data (no hold-out — we want the best model for production, and the
-held-out metrics are carried into the manifest as the honest accuracy record) and writes everything the
-serving package loads, under models/horizon/:
+monthly_climatology_ceiling_experiment.py, rnn_weekly_experiment.py) train in-memory and keep only
+metrics. This script REFITS the deployable arm on ALL available data (no hold-out — we want the best model
+for production, and the held-out metrics are carried into the manifest as the honest accuracy record) and
+writes everything the serving package loads, under models/horizon/:
 
   dayahead/{GHI,DNI,DHI}_rf.pkl + _scaler.pkl + features.json
-  weekly/lead1..lead7/{...same...}
+  dayahead/residuals.json     per-target p10/p90 of (pred - actual) from an internal 80/20 chrono hold-out
+                              (used to emit P10/P90 bands on the day-ahead endpoint)
+  weekly/gru/{GHI,DNI,DHI}.pt + _norm.json + _residuals.json + arch.json
+                              Stage-9 gapped GRU, pooled across cities+leads, retrained on ALL rows
+                              (see notebooks/rnn_weekly_experiment.py:export_weekly_gru)
   monthly/climatology.csv     (city, month, GHI/DNI/DHI mean + p10/p90 across years)
   monthly/kclim.csv           (city, month, hour, kGHI/kDNI/kDHI) — lag fallback + monthly energy profile
   cities.json                 (city -> lat/lon/alt)
   systems.json                (named PV presets, using REAL CEC module/inverter names)
-  manifest.json               (library versions, train windows, carried metrics)
+  manifest.json               (library versions, train windows, architectures per horizon, carried metrics)
 
 Feature engineering goes through serving/features.py so serving matches training exactly.
 Run:  python notebooks/export_inference_artifacts.py
 """
-import os, sys, glob, json, time
+import os, sys, glob, json, shutil, time
 import numpy as np
 import pandas as pd
 import joblib
@@ -28,7 +32,8 @@ from sklearn.ensemble import RandomForestRegressor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, ROOT)
+sys.path.insert(0, ROOT)          # for `from serving import features`
+sys.path.insert(0, HERE)          # for `import rnn_weekly_experiment` (notebooks/ is not a package)
 from serving import features as F   # shared feature builder
 
 DAYA = os.path.join(ROOT, "datasets", "nwp_dayahead")
@@ -52,6 +57,26 @@ def fit_and_save(train, feats, target, outdir):
     joblib.dump(model, os.path.join(outdir, f"{target}_rf.pkl"))
 
 
+def _dayahead_residuals(day: pd.DataFrame, feats: list[str]) -> dict:
+    """Per-target p10/p90 of (pred - actual) from an internal chronological 80/20 hold-out on the day-ahead
+    training frame. Used to emit calibrated P10/P90 bands at serve time. Fit on train->predict test — the
+    shipped RF (fit on ALL rows) is a different model, but residuals of this size approximate its intervals.
+    """
+    day = day.sort_values("time").reset_index(drop=True)
+    k = int(len(day) * 0.8)
+    tr, te = day.iloc[:k], day.iloc[k:]
+    out = {}
+    for tgt in F.TARGETS:
+        s = StandardScaler().fit(tr[feats])
+        m = RandomForestRegressor(**RF_KW).fit(s.transform(tr[feats]), tr[tgt + "_act"])
+        pred = np.clip(m.predict(s.transform(te[feats])), 0, None)
+        r = pred - te[tgt + "_act"].values
+        r = r[np.isfinite(r)]
+        out[tgt] = {"p10": float(np.quantile(r, 0.10)), "p90": float(np.quantile(r, 0.90)),
+                    "n": int(len(r))}
+    return out
+
+
 def export_dayahead():
     t0 = time.time()
     outdir = os.path.join(OUT, "dayahead"); os.makedirs(outdir, exist_ok=True)
@@ -62,6 +87,10 @@ def export_dayahead():
     feats = F.feature_names_dayahead(nwp_cols)
     day = full[(full["Hour"] >= 7) & (full["Hour"] <= 18)]
     day = day.dropna(subset=list(set(feats + [t + "_act" for t in F.TARGETS])))
+    # 1) residuals from a chronological 80/20 hold-out (honest intervals; separate model from the shipped one)
+    residuals = _dayahead_residuals(day, feats)
+    json.dump(residuals, open(os.path.join(outdir, "residuals.json"), "w"), indent=2)
+    # 2) shipped RFs: refit on ALL rows
     for tgt in F.TARGETS:
         fit_and_save(day, feats, tgt, outdir)
     json.dump({"features": feats, "nwp_cols": nwp_cols, "n_train": int(len(day))},
@@ -70,21 +99,17 @@ def export_dayahead():
 
 
 def export_weekly():
+    """Weekly = the Stage-9 gapped GRU (pooled across cities and all 7 leads). Delegates to
+    notebooks/rnn_weekly_experiment.run(export=True) which:
+      - runs the benchmark (writes results/ghana/rnn_weekly.csv),
+      - persists shipped GRU state_dicts + norm stats + per-lead residuals to models/horizon/weekly/gru/,
+      - removes the deprecated per-lead RF dirs (models/horizon/weekly/leadN/).
+    """
     t0 = time.time()
-    frames = [F.build_training_weekly(pd.read_csv(fp)) for fp in sorted(glob.glob(os.path.join(WEEK, "*.csv")))]
-    full = pd.concat(frames, ignore_index=True)
-    full = full[(full["Hour"] >= 7) & (full["Hour"] <= 18)]
-    for n in F.LEADS:
-        outdir = os.path.join(OUT, "weekly", f"lead{n}"); os.makedirs(outdir, exist_ok=True)
-        nwp_cols = F.nwp_columns_weekly(n, [c for c in full.columns if full[c].notna().any()])
-        feats = F.feature_names_weekly(n, nwp_cols)
-        day = full.dropna(subset=list(set(feats + [t + "_act" for t in F.TARGETS])))
-        for tgt in F.TARGETS:
-            fit_and_save(day, feats, tgt, outdir)
-        json.dump({"lead": n, "features": feats, "nwp_cols": nwp_cols, "n_train": int(len(day))},
-                  open(os.path.join(outdir, "features.json"), "w"), indent=2)
-        print(f"  weekly lead{n}: {len(day)} rows, {len(feats)} feats", flush=True)
-    print(f"  weekly done  [{time.time()-t0:.0f}s]", flush=True)
+    # deferred so a slim env without torch can still run the other exports (they will error clearly here)
+    import rnn_weekly_experiment as WGRU  # noqa: E402  (HERE was added to sys.path at module top)
+    WGRU.run(export=True)
+    print(f"  weekly (GRU) done  [{time.time()-t0:.0f}s]", flush=True)
 
 
 def export_monthly():
@@ -116,6 +141,14 @@ def export_monthly():
 def _load_cec_names(path):
     df = pd.read_csv(path)
     return df[~df["Name"].isin(["Units", "[0]"])].dropna(subset=["Name"]).reset_index(drop=True)
+
+
+def _torch_version() -> str:
+    try:
+        import torch
+        return torch.__version__
+    except Exception:
+        return "not-installed"
 
 
 def export_registry():
@@ -150,22 +183,25 @@ def export_registry():
     }
     json.dump({"systems": systems}, open(os.path.join(OUT, "systems.json"), "w"), indent=2)
 
-    # manifest: versions + train windows + carried held-out metrics (if the results CSVs exist)
+    # manifest: versions + train windows + per-horizon architecture + carried held-out metrics
     manifest = {"exported": time.strftime("%Y-%m-%d"),
                 "versions": {"sklearn": sklearn.__version__, "numpy": np.__version__,
-                             "pandas": pd.__version__},
+                             "pandas": pd.__version__, "torch": _torch_version()},
                 "train_windows": {"dayahead": "2025", "weekly": "2025", "monthly": "2017-2019"},
+                "architectures": {"dayahead": "rf_lag_nwp", "weekly": "gru_gapped_stage9",
+                                  "monthly": "climatology"},
                 "default_module": module["Name"], "default_inverter": inv5["Name"],
                 "default_5kw_dc_kw": dc_kw, "metrics": {}}
+    # per-horizon metrics carried from the held-out results CSVs (best-in-class arm per horizon)
     for name, fn, model in [("dayahead", "nwp_dayahead.csv", "lag_nwp"),
-                            ("weekly", "nwp_weekly.csv", "lag_nwp"),
+                            ("weekly", "rnn_weekly.csv", "rnn"),
                             ("monthly", "monthly_climatology.csv", "climatology")]:
         fp = os.path.join(RES, fn)
         if os.path.exists(fp):
             r = pd.read_csv(fp)
             key = "city" if "city" in r.columns else "scope"
             sub = r[(r[key] == "ALL") & (r["model"] == model)]
-            keep = [c for c in ["lead_days", "target", "RMSE", "nRMSE", "R2"] if c in sub.columns]
+            keep = [c for c in ["lead", "lead_days", "target", "RMSE", "nRMSE", "R2"] if c in sub.columns]
             manifest["metrics"][name] = sub[keep].round(4).to_dict(orient="records")
     json.dump(manifest, open(os.path.join(OUT, "manifest.json"), "w"), indent=2)
     print(f"  registry: {len(cities)} cities; module='{module['Name']}'; inverter='{inv5['Name']}'", flush=True)
