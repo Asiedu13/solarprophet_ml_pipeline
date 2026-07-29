@@ -1,95 +1,146 @@
----
-
 # Solar Energy Forecasting and PV System Modelling
 
-## Project Overview
-This project focuses on forecasting solar radiation in Ibadan, Oyo State, Nigeria, and modeling energy generation using photovoltaic (PV) systems. The methodology involves predicting **clear sky radiations** using weather variables only, followed by predicting **cloudy sky radiation** based on the predicted clear sky radiations, weather variables and `Cloud Type`. The study is conducted for **annual forecasting**, as well as separate analyses for the **wet season** and **dry season**.
+Solar irradiance and PV-energy forecasting, in **two eras**.
 
-Finally, the predicted solar radiation is used to model the **actual energy output** of a PV system, incorporating solar panel characteristics and inverter parameters to estimate energy production.
+| | Era 1 — Ibadan (origins) | Era 2 — Ghana (current) |
+|---|---|---|
+| Scope | One site (Ibadan, Nigeria) | 16 cities across Ghana |
+| Horizons | One (day-of, from weather) | Three (day-ahead / weekly / monthly) |
+| Delivery | Notebooks + saved models | FastAPI inference service (`serving/`) |
+| Status | Frozen — MSc dissertation | Active work |
+| Deep dive | [`README_TECHNICAL.md`](./README_TECHNICAL.md), [`README_EXPLAINED.md`](./README_EXPLAINED.md) | [`serving/README.md`](./serving/README.md) |
+| Author | Obarotu Peter Urhuerhi | Prince Asiedu |
 
-This research was conducted as part of my MSc Energy Economics dissertation at the **Centre for Petroleum, Energy Economics, and Law (CPEEL), University of Ibadan**.
+---
 
-## Methodology
-### 1. Predicting Clear Sky Radiation
-- Utilized weather variables (temperature, humidity, wind speed, etc.).
-- Applied **Machine Learning models** to estimate clear sky solar radiation components.
+## Era 2 — Ghana: 16 cities, three horizons, one API
 
-### 2. Predicting Cloudy Sky Radiation
-- Used **predicted clear sky radiation components** alongside weather variables and cloud type.
-- Developed separate models for **annual, wet season, and dry season** forecasts.
+The current work adapts the Era-1 methodology to **16 Ghana cities**, adds two additional forecast
+horizons, and wraps everything in a **FastAPI service** so an application backend can consume
+forecasts without touching models, weather feeds, or pvlib.
 
-### 3. Model Selection and Validation
-- The **Random Forest model** was the best-performing model.
-- Used the **Random Forest model** to make predictions on the **validation dataset (year 2022)**.
-- The original dataset spans from **2005 to 2022**, with training and test data from **2005 to 2021**.
-- Performance metrics were computed on the test set, while model predictions were made using the 2022 validation set. The predicted values for 2022 were plotted against the actual values to assess how well the model performed on unseen data.
-- The validated predictions were then used as input for **PVLIB** to model energy generation.
+**The three horizons are deliberately different kinds of model — because lead time decides what
+information helps:**
 
-### 4. PV System Energy Modeling
-- Converted predicted solar radiation into **actual energy output**.
-- Integrated **solar panel specifications** and **inverter efficiency parameters** using PV modeling libraries.
+| Horizon | Architecture | Key input |
+|---|---|---|
+| Day-ahead | Random Forest per target (GHI/DNI/DHI) | Astronomy + lagged actuals + **+24 h NWP forecast** |
+| Weekly | Pooled GRU (Stage 9), per-lead residual bands | Lead-matched NWP block; forecast skill decays to ~climatology by day 7 |
+| Monthly | **No ML model** — per-(city, month) climatology + hourly clear-sky-index shape | Historical distribution; near-optimal at this range |
 
-## Findings
-- **Random Forest** consistently outperformed CNN and LSTM models across all scenarios.
-- Model performance improved significantly during the **dry season**, showing lower errors compared to the wet season.
-- For the **annual model**, Random Forest achieved:
-  - DHI nRMSE: **0.22**
-  - DNI nRMSE: **0.33**
-  - GHI nRMSE: **0.19**
-- In the **wet season**, performance dropped slightly due to higher cloud variability:
-  - DHI nRMSE: **0.27**
-  - DNI nRMSE: **0.50**
-  - GHI nRMSE: **0.27**
-- The **dry season** results showed the highest accuracy:
-  - DHI nRMSE: **0.15**
-  - DNI nRMSE: **0.22**
-  - GHI nRMSE: **0.12**
-- These findings highlight the value of developing separate seasonal models and reinforce the effectiveness of Random Forest for solar radiation forecasting.
-## Data Source
-- **Dataset:** Retrieved from the **[National Solar Radiation Database (NSRDB)](https://nsrdb.nrel.gov/data-viewer)** of **NREL (National Renewable Energy Laboratory).**
+**Serving layer** ([`serving/`](./serving/)):
+- `GET /v1/forecast/{day-ahead,weekly,monthly}` — irradiance (W/m²), service fetches Open-Meteo.
+- `POST /v1/energy/{day-ahead,weekly,monthly}` — kWh for a chosen PV `system` via a pvlib PVWatts
+  chain, parameterised from **real CEC** hardware (module + inverter names).
+- `POST /v1/predict/{day-ahead,weekly}` — low-level: run a model on caller-supplied feature rows.
+- Every hourly forecast entry ships with a **P10 / P90** band alongside the point value.
 
-## Technologies Used
-- **Python** (pandas, NumPy, scikit-learn, TensorFlow, PVLIB)
-- **Machine Learning** (Random Forest, LSTM, CNN)
-- **Data Visualization** (Matplotlib, Seaborn)
-- **Solar Energy Simulation** (PVLIB)
+**Invariant that keeps train and serve honest**: `serving/features.py` is a single feature builder
+shared by both the export pipeline (`notebooks/export_inference_artifacts.py`) and inference
+(`serving/inference.py`). Clear-sky geometry (pvlib Ineichen), the clear-sky index, and the
+per-horizon feature column order all live there so training and serving cannot drift.
 
-## Repository Structure
+Full API contract: [`docs/2026-07-16-inference-api-design.md`](./docs/2026-07-16-inference-api-design.md).
+
+---
+
+## Era 1 — Ibadan: the origins (MSc dissertation)
+
+The original project — an MSc Energy Economics dissertation at the **Centre for Petroleum, Energy
+Economics, and Law (CPEEL), University of Ibadan** — forecast solar radiation at **Ibadan, Oyo
+State, Nigeria** and modelled PV energy output with pvlib.
+
+**Methodology**: a two-stage pipeline predicting **clear-sky** radiation from weather variables,
+then predicting **cloudy-sky** actual radiation from the clear-sky output plus `Cloud Type` and
+weather. Separate models were trained for **annual**, **wet season**, and **dry season** regimes.
+
+**Findings**: **Random Forest** consistently outperformed CNN and LSTM. The dry-season model was
+notably more accurate than the wet-season one. Annual RF nRMSE:
+
+| Target | Annual | Wet season | Dry season |
+|---|---|---|---|
+| GHI | **0.19** | 0.27 | 0.12 |
+| DNI | **0.33** | 0.50 | 0.22 |
+| DHI | **0.22** | 0.27 | 0.15 |
+
+**Data source**: [National Solar Radiation Database (NSRDB)](https://nsrdb.nrel.gov/data-viewer),
+NREL, 2005–2022 hourly.
+
+For the full walkthrough — data, preprocessing, both pipeline stages, seasonal splits, validation,
+and the pvlib energy simulation — see [`README_TECHNICAL.md`](./README_TECHNICAL.md), or the
+plain-language version in [`README_EXPLAINED.md`](./README_EXPLAINED.md).
+
+---
+
+## Repository structure
+
 ```
-/solar-energy-forecasting
-│── datasets/            # Raw and processed datasets
-│── notebooks/           # Jupyter notebooks for analysis and modeling
-│── models/              # Trained models + scalers (gitignored — see docs/MODELS.md)
-│── docs/                # Additional documentation
-│── LICENSE            
-│── README.md           
+solar_energy_forecast_nigeria/
+├── serving/            # Era-2 FastAPI service (day-ahead / weekly / monthly)
+├── notebooks/          # runnable experiment + pipeline scripts (mostly .py, not .ipynb)
+├── datasets/           # raw + processed data — gitignored, fetched by datasets/*fetch*.py
+├── models/             # trained artifacts — gitignored, regenerated by the export script
+├── docs/               # per-stage writeups, API design, figures
+├── history/            # narrative of how the project evolved (Stages 0–9)
+├── results/            # per-experiment metric CSVs
+├── pyproject.toml      # single source of truth for dependencies (managed by uv)
+└── uv.lock             # pinned versions
 ```
 
-The trained model artifacts in `models/` follow a structured naming convention
-(`{stage}_{scenario}_{model}`) and each ships with its feature/target scalers. See
-[docs/MODELS.md](./docs/MODELS.md) for a full explanation of the files and how to load a
-model to make a prediction.
-
-## How to Use
-1. Clone this repository:
-   ```sh
-   git clone https://github.com/peterobarotu/Solar_Energy_Forecasting.git
-   ```
-2. Run the Jupyter notebooks in the `/notebooks/` directory to reproduce results.
-   
----
-
-## License  
-This project is licensed under the **Creative Commons Attribution 4.0 International (CC BY 4.0) License**. You are free to share and adapt the material as long as proper credit is given.  
-
-For full details, see the [LICENSE.txt](./LICENSE.txt) file. 
+**Not in git** (`.gitignore`): `models/` and `datasets/`. Regenerate them rather than hunting for
+them — `datasets/*fetch*.py` pulls the raw data (NSRDB / Open-Meteo), and
+`notebooks/export_inference_artifacts.py` rebuilds `models/horizon/*` from scratch (it refits every
+shipped model on all available data). Era-1 models under the `models/` root are rebuilt by the
+Era-1 notebooks.
 
 ---
 
-## Author  
-**Obarotu Peter Urhuerhi**  
-MSc Energy Economics, CPEEL, University of Ibadan  
-LinkedIn:  http://www.linkedin.com/in/obarotu-urhuerhi-0b8899225  
-GitHub: https://github.com/peterobarotu/
+## Getting started
+
+Package management is **[uv](https://docs.astral.sh/uv/)** — `pyproject.toml` is the single source
+of truth; `uv.lock` pins every dependency.
+
+```bash
+uv sync                                                    # create .venv from the lockfile
+uv run python notebooks/export_inference_artifacts.py      # (re)build models/horizon/ artifacts
+uv run uvicorn serving.app:app --host 0.0.0.0 --port 8000  # start the API
+```
+
+Interactive API docs (Swagger UI, with "Try it out" request forms) live at
+**http://localhost:8000/docs** once the server is running.
+
+Optional extras for specific tasks:
+
+```bash
+uv sync --extra viz                # figures (matplotlib, seaborn)
+uv sync --extra notebooks          # jupyter
+uv sync --extra deep-forecasting   # torch (Stage-9 GRU retraining)
+uv sync --extra deep-learning      # tensorflow (Era-1 CNN/LSTM only)
+```
 
 ---
+
+## Further reading
+
+- [`docs/2026-07-16-inference-api-design.md`](./docs/2026-07-16-inference-api-design.md) — full API contract.
+- [`history/session.md`](./history/session.md) — end-to-end narrative of the project's stages.
+- `history/stage-*.md` — per-stage decision logs (origins → Ghana → NWP → weekly → monthly → API).
+- `docs/2026-07-*-stage-*.md` — per-stage technical writeups (results, figures, findings).
+- [`docs/MODELS.md`](./docs/MODELS.md) — Era-1 artifact naming convention.
+- [`serving/README.md`](./serving/README.md) — Era-2 service quick reference.
+
+---
+
+## Authors
+
+- **Prince Asiedu** — Era 2 (Ghana, FastAPI inference service).
+- **Obarotu Peter Urhuerhi** — Era 1 (Ibadan MSc dissertation).
+  MSc Energy Economics, CPEEL, University of Ibadan.
+  [LinkedIn](http://www.linkedin.com/in/obarotu-urhuerhi-0b8899225) · [GitHub](https://github.com/peterobarotu/)
+
+---
+
+## License
+
+Licensed under the **Creative Commons Attribution 4.0 International (CC BY 4.0) License** — free
+to share and adapt with proper credit. See [`LICENSE.txt`](./LICENSE.txt) for details.
