@@ -15,6 +15,11 @@ Next: [Stage 3 — DNI ceiling & NWP →](stage-3-dni-ceiling-nwp.md)
 With one city working (Stage 1), the question became **how to train and evaluate across all 16 Ghana
 cities** in a way that's honest about generalisation — and to produce a first real **day-ahead** forecast.
 
+> **In plain terms**
+> *What:* With one city working, the real question becomes how to train and score fairly across all 16 Ghana cities — and to produce the first genuine "tomorrow's forecast."
+> *Why:* A model that looks good on cities it trained on can still fail on a new one, so the setup has to be honest about generalisation before you trust any number.
+> *How it shaped the project:* The evaluation harness and honest split conventions decided here are reused by every stage that follows.
+
 ## What was tried — three training strategies
 
 1. **Reuse the Ibadan model** directly on Ghana — does a Nigeria-trained model generalise across the border?
@@ -25,6 +30,11 @@ cities** in a way that's honest about generalisation — and to produce a first 
 
 Plus a first **day-ahead forecast** (`…-ghana-day-ahead-forecast.md`, commit `6279ee3`) and evaluation
 graphs (`f0c3c4f`).
+
+> **In plain terms**
+> *What:* Three ways to train were tried, from easiest to hardest test: (1) just reuse the Nigeria model on Ghana, (2) train on all cities together but hold out some of each city's data, and (3) train on 15 cities and test on the completely unseen 16th. Plus the first real day-ahead forecast.
+> *Why:* Holding out a *whole* city is the toughest fairness test — it shows whether the model has learned real geography or just memorised each place.
+> *How it shaped the project:* This comparison is what settled on a single pooled, location-aware Random Forest as the national base model.
 
 ## Results — the three strategies (same-time pooled, annual RF; 341,640 daytime rows, 16 cities, 2017–2019)
 
@@ -48,6 +58,11 @@ RMSE (W/m²) / nRMSE / R², pooled over the 16 cities:
   (`datasets/ghana_pooled/merged_data.csv`), and a chronological hold-out convention reused by every later
   stage.
 
+> **In plain terms**
+> *What:* Retraining on Ghana (instead of reusing Nigeria) was the biggest single win — roughly 40% less GHI error. Remarkably, adding location features (lat/long/elevation/zenith) let one pooled model forecast even cities it had never trained on, sometimes better than the hold-out. LSTM was a hair better but Random Forest stayed the practical pick.
+> *Why:* Feeding the model *where* a city is lets it interpolate the climate of a new place, so it doesn't need that city's own history to make a sensible guess.
+> *How it shaped the project:* One geo-aware pooled Random Forest became the shipped national model, and the 16-city harness/coordinate source it established underpins every later horizon study.
+
 ## Results — day-ahead v1 (genuine 24-h, lag-feature RF; annual, mean over 16 cities)
 
 | Component | day-ahead RF (RMSE / nRMSE / R²) | skill vs smart-persistence |
@@ -68,10 +83,20 @@ RMSE (W/m²) / nRMSE / R², pooled over the 16 cities:
   is that *2025 Open-Meteo* eval, normalised differently from the 2017–19 numbers above; the through-line is
   R² ≈ 0.43–0.45.)
 
+> **In plain terms**
+> *What:* The first day-ahead forecast beat naive "tomorrow ≈ today" everywhere, but one component stubbornly refused to improve — DNI (the direct sunbeam) stalled at R² ≈ 0.43 no matter which model or target was tried. A small 3-city test hinted the cure was *forecast weather* (NWP), which cut DNI error ~40%.
+> *Why:* When swapping models and targets moves the needle by less than 1%, the problem isn't the model — it's that the needed information (tomorrow's clouds/dust) simply isn't in the inputs yet.
+> *How it shaped the project:* This DNI wall, and the hint that NWP fixes it, is the exact setup for Stage 3's central breakthrough.
+
 ## The pivot it set up
 
 The DNI plateau looked like a *model* problem but turned out to be an *information* problem — which is the
 whole story of Stage 3.
+
+> **In plain terms**
+> *What:* The turn of the whole story — the DNI wall looked like a modelling failure but was actually a missing-information failure.
+> *Why:* Correctly diagnosing *which kind* of problem you have decides whether you reach for a better model or better inputs.
+> *How it shaped the project:* This single reframing is what Stage 3 acts on, and it echoes through every later horizon.
 
 ## Key artifacts
 
@@ -82,3 +107,8 @@ whole story of Stage 3.
   `ghana_loco.csv` (S3), `ghana_dayahead.csv`, `ghana_dni_experiment.csv`, `nwp_poc.csv`;
   figures `docs/figures/fig1…fig6*.png`
 - The three Stage-2 docs listed above.
+
+> **In plain terms**
+> *What:* The notebooks, result CSVs, and figures behind the three-strategy comparison, the day-ahead v1, the DNI recovery sweep, and the first NWP proof-of-concept.
+> *Why:* They're the receipts for every number quoted above and the re-run path for the experiments.
+> *How it shaped the project:* `ghana_pooled_pipeline.py` — later revealed in Stage 9 to feed the "LSTM" only a single timestep — lives here, which is why the RNN verdict eventually had to be revisited.

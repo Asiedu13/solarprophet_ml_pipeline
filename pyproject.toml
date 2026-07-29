@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 
 # Core runtime: everything needed to train/export the models AND run the inference API.
+# `torch` is required because the weekly horizon ships the Stage-9 gapped GRU (models/horizon/weekly/gru/*.pt).
 dependencies = [
     "pandas>=2",
     "numpy>=2",
@@ -16,6 +17,7 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.29",
     "pydantic>=2",
+    "torch>=2.5",
 ]
 
 # Optional feature sets. Install with e.g. `uv sync --extra viz` or `uv sync --all-extras`.
@@ -23,6 +25,9 @@ dependencies = [
 viz = ["matplotlib>=3.8", "seaborn>=0.13", "plotly>=5"]          # experiment figure scripts
 notebooks = ["jupyter", "notebook"]                              # the .ipynb workflow
 deep-learning = ["tensorflow>=2.16"]                             # only for the legacy CNN/LSTM models
+# extras for the day-ahead deep benchmark (TFT/DeepAR/NHiTS in rnn_dayahead_experiment.py) — not needed to
+# serve, since day-ahead ships the RF; torch itself is now a core dep for the weekly GRU.
+deep-forecasting = ["pytorch-forecasting>=1.2", "lightning>=2.4"]
 
 # Application/workspace, not an importable distribution — uv manages the env without building a wheel.
 [tool.uv]

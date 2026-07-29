@@ -452,11 +452,21 @@ chosen module/inverter and returns the AC-power series. Expose it as
 `POST /energy` so a client can go straight from weather → kWh.
 
 ### 10.7 Production notes
+
+> **Note — this section is the original Ibadan-era blueprint.** The current Ghana
+> horizon service (`serving/`) uses a per-horizon architecture: **RF+NWP** for
+> day-ahead, the **Stage-9 gapped GRU** for weekly (`torch` is now a core dep), and
+> a **climatology lookup** for monthly. Every hourly forecast entry also carries
+> **P10/P90** bands (from held-out residual quantiles for RF/GRU, and inter-annual
+> spread for monthly climatology). See
+> [`docs/2026-07-16-inference-api-design.md`](docs/2026-07-16-inference-api-design.md)
+> for the current schema + `models/horizon/` layout.
+
 - **Load models once** at startup (module import or FastAPI `lifespan`), never
   per request — RF models can be large.
-- **Pin versions** of `scikit-learn`/`numpy`: a pickle trained on one version may
-  warn or break on another. The committed `uv.lock` pins the whole toolchain; the
-  exact training versions are also recorded in `models/horizon/manifest.json`.
+- **Pin versions** of `scikit-learn`/`numpy`/`torch`: pickles and state_dicts are
+  version-sensitive. The committed `uv.lock` pins the whole toolchain; the exact
+  training versions are also recorded in `models/horizon/manifest.json`.
 - **Pick the scenario** (`annual` / `wet` / `dry`) per request from the month, or
   expose it as a query parameter, to use the more accurate seasonal models.
 - **Validate ranges** of inputs (humidity 0–100, sensible pressure, etc.).
