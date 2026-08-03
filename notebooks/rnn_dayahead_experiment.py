@@ -26,7 +26,7 @@ Run:  uv run python notebooks/rnn_dayahead_experiment.py        (full)
       $env:QUICK=1; uv run python notebooks/rnn_dayahead_experiment.py   (smoke)
 """
 from __future__ import annotations
-import os, sys, time, warnings
+import json, os, shutil, sys, time, warnings
 warnings.filterwarnings("ignore")
 import numpy as np, pandas as pd
 
@@ -38,13 +38,17 @@ import rnn_benchmark_common as C
 
 import torch
 import lightning.pytorch as pl
-from lightning.pytorch.callbacks import EarlyStopping
+from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from pytorch_forecasting import (TimeSeriesDataSet, TemporalFusionTransformer, DeepAR, RecurrentNetwork, NHiTS)
 from pytorch_forecasting.data import GroupNormalizer
 from pytorch_forecasting.metrics import QuantileLoss, NormalDistributionLoss, RMSE
 
 QUICK = os.environ.get("QUICK", "") not in ("", "0", "false")
 OUT = os.path.join(ROOT, "results", "ghana", "rnn_dayahead.csv")
+CKPT_ROOT = os.path.join(ROOT, "models", "horizon", "dayahead")
+# When true, save best-epoch weights of every (arm, target) deep model into
+# models/horizon/dayahead/{arm}/{target}.ckpt for reproducibility (not wired into serving).
+PERSIST = os.environ.get("RNN_PERSIST", "1") not in ("", "0", "false")
 ENC, PRED = 24, 24                                    # 24 h encoder window -> 24 h day-ahead decoder
 QUANTILES = [0.02, 0.1, 0.25, 0.5, 0.75, 0.9, 0.98]   # PyTorch-Forecasting QuantileLoss default
 Q_LO, Q_HI = 0.1, 0.9                                 # 80% interval for PICP
@@ -98,17 +102,33 @@ def build_model(kind: str, training: TimeSeriesDataSet):
     raise ValueError(kind)
 
 
-def train_model(model, training, full_df):
+def train_model(model, training, full_df, kind: str = None, target: str = None):
+    """Fit the deep model. When PERSIST is on and (kind, target) are supplied, save the best-epoch weights to
+    models/horizon/dayahead/{kind}/{target}.ckpt via a Lightning ModelCheckpoint callback."""
     val_cut = C.CUTOFF - PRED * (3 if QUICK else 30)      # last stretch of train for early stopping
     tdl = training.to_dataloader(train=True, batch_size=BATCH, num_workers=0)
     val = TimeSeriesDataSet.from_dataset(training, full_df[full_df.time_idx <= C.CUTOFF],
                                          min_prediction_idx=val_cut, stop_randomization=True)
     vdl = val.to_dataloader(train=False, batch_size=BATCH, num_workers=0)
+    callbacks = [EarlyStopping(monitor="val_loss", patience=2, mode="min")]
+    persist_here = PERSIST and kind is not None and target is not None
+    ckpt_cb = None
+    if persist_here:
+        ckpt_dir = os.path.join(CKPT_ROOT, kind)
+        os.makedirs(ckpt_dir, exist_ok=True)
+        ckpt_cb = ModelCheckpoint(dirpath=ckpt_dir, filename=f"{target}",
+                                  save_top_k=1, monitor="val_loss", mode="min")
+        callbacks.append(ckpt_cb)
     trainer = pl.Trainer(max_epochs=EPOCHS, accelerator="cpu", enable_progress_bar=False, logger=False,
-                         enable_checkpointing=False, gradient_clip_val=0.1,
+                         enable_checkpointing=persist_here, gradient_clip_val=0.1,
                          limit_train_batches=LIMIT_TRAIN, limit_val_batches=LIMIT_VAL,
-                         callbacks=[EarlyStopping(monitor="val_loss", patience=2, mode="min")])
+                         callbacks=callbacks)
     trainer.fit(model, tdl, vdl)
+    # Ensure the persisted file lands exactly at {kind}/{target}.ckpt regardless of Lightning's naming.
+    if persist_here and ckpt_cb is not None and ckpt_cb.best_model_path:
+        want = os.path.join(CKPT_ROOT, kind, f"{target}.ckpt")
+        if os.path.abspath(ckpt_cb.best_model_path) != os.path.abspath(want):
+            shutil.copy2(ckpt_cb.best_model_path, want)
     return model
 
 
@@ -213,7 +233,7 @@ def main():
             tm = time.time()
             try:
                 model = build_model(kind, training)
-                model = train_model(model, training, dfd)
+                model = train_model(model, training, dfd, kind=kind, target=tgt)
                 long_pred = predict_daily(model, training, dfd, quant=kind in ("tft", "deepar", "nhits"))
                 all_rows += score(long_pred, truth, kind, tgt)
                 print(f"[{time.time()-t0:4.0f}s]   {tgt} {kind:6s} trained+scored in {time.time()-tm:4.0f}s "
